@@ -1,0 +1,67 @@
+#import <UIKit/UIKit.h>
+#import "HyperFloatCommon.h"
+
+@interface HyperFloatingViewController : UIViewController <UIGestureRecognizerDelegate>
+
+@property (nonatomic, assign) HyperFloatingState currentState;
+
+// 视觉容器与手势遮罩视图（windowWrapperView 同时包裹 shellOutlineView 与 containerBlurView，确保 PP 壳永不错位残留）
+@property (nonatomic, strong) UIView *windowWrapperView;
+@property (nonatomic, strong) UIVisualEffectView *containerBlurView;
+@property (nonatomic, strong) UIView *headerHandleBar;
+@property (nonatomic, strong) UIView *contentView;
+@property (nonatomic, strong) UIView *touchBlockerView;
+@property (nonatomic, strong) UIImageView *appIconView;
+
+// Scene 托管与渲染状态
+@property (nonatomic, strong) FBScene *hostedFBScene;
+@property (nonatomic, assign) BOOL isCustomScene;
+@property (nonatomic, copy) NSString *sceneID;
+@property (nonatomic, assign) pid_t hostedPid;
+@property (nonatomic, strong) UIView *hostedView;
+@property (nonatomic, assign) NSInteger retryCount;
+@property (nonatomic, assign) NSInteger presenterRetryCount;
+@property (nonatomic, strong) _UIScenePresenter *scenePresenter;
+@property (nonatomic, assign) BOOL isPresenterFallback;
+@property (nonatomic, strong) id observedLayerManager;
+
+// 小窗 / 大窗尺寸记录
+@property (nonatomic, assign) CGRect miniFrame;
+@property (nonatomic, assign) CGRect expandedFrame;
+
+// 大窗 4 个真实触控热区视图（挂载于 windowWrapperView 上，开启红框时直接将它们自身染红，100% 所见即所得）
+@property (nonatomic, strong) UIView *topTouchOverlay;
+@property (nonatomic, strong) UIView *bottomTouchOverlay;
+@property (nonatomic, strong) UIView *bottomLeftCornerOverlay;
+@property (nonatomic, strong) UIView *bottomRightCornerOverlay;
+@property (nonatomic, strong) UIView *leftDragEdge;
+@property (nonatomic, strong) UIView *rightDragEdge;
+
+// 顶部小胶囊菜单（3 按钮：靠边、小窗、关闭；点击小窗任意处直接收回）
+@property (nonatomic, strong) UIView *pillDismissOverlay;
+@property (nonatomic, strong) UIView *pillContainer;
+@property (nonatomic, strong) UIVisualEffectView *pillBlurView;
+@property (nonatomic, strong) UIStackView *pillStackView;
+@property (nonatomic, strong) UIButton *pillDockBtn;
+@property (nonatomic, strong) UIButton *pillMiniBtn;
+@property (nonatomic, strong) UIButton *pillCloseOnlyBtn;
+@property (nonatomic, assign) BOOL isPillVisible;
+
+// 底部小米风格控制条与左右圆弧缩放手柄（仅大窗态显示，底角白线 4 秒无操作自动隐藏）
+@property (nonatomic, strong) UIView *bottomHandleBar;
+@property (nonatomic, strong) UIView *bottomLeftArcView;
+@property (nonatomic, strong) UIView *bottomRightArcView;
+@property (nonatomic, strong) CAShapeLayer *bottomLeftArcLayer;
+@property (nonatomic, strong) CAShapeLayer *bottomRightArcLayer;
+
+// 挂起触发时的外圈半透明白边轮廓（类半透明 PP 手机壳质感，挂起后延长显示 4 秒渐隐）
+@property (nonatomic, strong) UIView *shellOutlineView;
+
+- (void)hostApplication:(id)app;
+- (void)switchToState:(HyperFloatingState)state animated:(BOOL)animated;
+- (void)syncSceneFrame;
+- (void)wakeCornerArcs;
+- (void)showShellOutlineForAutoHide;
+- (void)dismissWithShrinkAnimation;
+
+@end

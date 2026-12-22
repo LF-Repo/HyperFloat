@@ -1,0 +1,10 @@
+Package: com.lf.hyperfloat
+Name: HyperFloat
+Version: 1.0.6-Pre12
+Architecture: iphoneos-arm64e
+Description: HyperOS style floating window tweak for iOS (Rebuilt with modern arm64e ABI, no oldabi required).
+Maintainer: HyperFloat Rebuilt
+Author: LF (Rebuilt)
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
+Conflicts: byg.iosios.net.stheno, byg.iosios.net.o2pro, byg.iosios.net.appcardlite

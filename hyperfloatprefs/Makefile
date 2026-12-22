@@ -1,0 +1,18 @@
+TARGET := iphone:clang:16.5:14.0
+ARCHS := arm64 arm64e
+
+include $(THEOS)/makefiles/common.mk
+
+BUNDLE_NAME = HyperFloatPrefs
+
+HyperFloatPrefs_FILES = HFRootListController.m
+HyperFloatPrefs_FRAMEWORKS = UIKit Foundation
+HyperFloatPrefs_PRIVATE_FRAMEWORKS = Preferences
+HyperFloatPrefs_CFLAGS = -fobjc-arc -F$(PREFERENCES_FRAMEWORK_DIR)
+HyperFloatPrefs_LDFLAGS = -F$(PREFERENCES_FRAMEWORK_DIR)
+ifeq ($(THEOS_PACKAGE_SCHEME),roothide)
+HyperFloatPrefs_LDFLAGS += -lroothide
+endif
+HyperFloatPrefs_INSTALL_PATH = /Library/PreferenceBundles
+
+include $(THEOS_MAKE_PATH)/bundle.mk

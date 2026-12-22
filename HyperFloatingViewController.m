@@ -1,0 +1,2344 @@
+#import "HyperFloatingViewController.h"
+#import "HyperFloatingWindow.h"
+#import <objc/message.h>
+#import <signal.h>
+
+// ============================================================================
+// 精确弧形带底角触控视图（用加粗圆弧 CGPath 同时驱动 pointInside 命中与半透明红框渲染，彻底告别正方形热区）
+// ============================================================================
+@interface HFCornerArcTouchView : UIView {
+    CGPathRef _strokedHitPath;
+    CAShapeLayer *_shapeLayer;
+}
+- (void)configureForIsLeft:(BOOL)isLeft
+              windowSize:(CGSize)windowSize
+            cornerRadius:(CGFloat)cornerRadius
+          innerThickness:(CGFloat)innerThickness
+          outerThickness:(CGFloat)outerThickness
+            showDebugRed:(BOOL)showDebugRed;
+@end
+
+@implementation HFCornerArcTouchView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = YES;
+        self.hidden = YES;
+        _shapeLayer = [CAShapeLayer layer];
+        [self.layer addSublayer:_shapeLayer];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (_strokedHitPath) {
+        CGPathRelease(_strokedHitPath);
+        _strokedHitPath = NULL;
+    }
+}
+
+- (void)configureForIsLeft:(BOOL)isLeft
+                windowSize:(CGSize)windowSize
+              cornerRadius:(CGFloat)cornerRadius
+            innerThickness:(CGFloat)innerThickness
+            outerThickness:(CGFloat)outerThickness
+              showDebugRed:(BOOL)showDebugRed {
+    CGFloat rInner = MAX(4.0, cornerRadius - innerThickness);
+    CGFloat rOuter = cornerRadius + outerThickness;
+    CGFloat rMid = (rInner + rOuter) * 0.5;
+    CGFloat bandWidth = MAX(4.0, rOuter - rInner);
+
+    // 视图以窗口底角圆弧圆心为中心，边长完整包住加粗后的弧形带与圆头
+    CGFloat halfExtent = rOuter + bandWidth * 0.5 + 4.0;
+    CGPoint centerInWrapper = isLeft
+        ? CGPointMake(cornerRadius, windowSize.height - cornerRadius)
+        : CGPointMake(windowSize.width - cornerRadius, windowSize.height - cornerRadius);
+
+    self.frame = CGRectMake(centerInWrapper.x - halfExtent,
+                            centerInWrapper.y - halfExtent,
+                            halfExtent * 2.0,
+                            halfExtent * 2.0);
+    _shapeLayer.frame = self.bounds;
+
+    CGPoint localCenter = CGPointMake(halfExtent, halfExtent);
+    CGFloat startAngle = isLeft ? (98.0 * M_PI / 180.0) : (8.0 * M_PI / 180.0);
+    CGFloat endAngle   = isLeft ? (172.0 * M_PI / 180.0) : (82.0 * M_PI / 180.0);
+
+    UIBezierPath *arc = [UIBezierPath bezierPathWithArcCenter:localCenter
+                                                       radius:rMid
+                                                   startAngle:startAngle
+                                                     endAngle:endAngle
+                                                    clockwise:YES];
+    CGPathRef stroked = CGPathCreateCopyByStrokingPath(arc.CGPath, NULL, bandWidth, kCGLineCapRound, kCGLineJoinRound, 0.0);
+    if (_strokedHitPath) {
+        CGPathRelease(_strokedHitPath);
+    }
+    _strokedHitPath = stroked;
+
+    _shapeLayer.path = _strokedHitPath;
+    if (showDebugRed) {
+        _shapeLayer.fillColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.34].CGColor;
+        _shapeLayer.strokeColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.88].CGColor;
+        _shapeLayer.lineWidth = 1.2;
+    } else {
+        _shapeLayer.fillColor = [UIColor colorWithWhite:0.0 alpha:0.01].CGColor;
+        _shapeLayer.strokeColor = [UIColor clearColor].CGColor;
+        _shapeLayer.lineWidth = 0.0;
+    }
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.hidden || !_strokedHitPath) return NO;
+    return CGPathContainsPoint(_strokedHitPath, NULL, point, false);
+}
+
+@end
+
+typedef NS_ENUM(NSInteger, HyperPanMode) {
+    HyperPanModeNone = -1,
+    HyperPanModeMove = 0,
+    HyperPanModeResizeBottomLeft,
+    HyperPanModeResizeBottomRight,
+    HyperPanModeBottomBar,
+};
+
+@interface HyperFloatingViewController () {
+    CGPoint _panStartFrameOrigin;
+    CGRect _panStartFrame;
+    CGPoint _panTouchDownInView;
+    CGFloat _resizeStartOffsetW;
+    HyperPanMode _pendingPanMode;
+    HyperPanMode _panMode;
+    HyperFloatingState _stateBeforeDock;
+    BOOL _bottomBarHapticFired;
+    BOOL _hangUpArmed;
+    BOOL _hangUpIsLeft;
+    UIImpactFeedbackGenerator *_actionHaptic;
+    UIPanGestureRecognizer *_panGesture;
+    UITapGestureRecognizer *_tapGesture;
+    UILongPressGestureRecognizer *_longPressGesture;
+}
+@end
+
+@implementation HyperFloatingViewController
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self _cancelCornerArcsTimer];
+    [self _cancelShellOutlineTimer];
+    [self stopObservingLayerManager];
+}
+
+- (void)_prefsDidReload {
+    [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:(_currentState == HyperFloatingStateExpanded)];
+}
+
+- (UIView *)_makeRealTouchZoneView {
+    UIView *v = [[UIView alloc] initWithFrame:CGRectZero];
+    v.userInteractionEnabled = YES;
+    v.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];
+    v.layer.cornerRadius = 6.0;
+    v.hidden = YES;
+    return v;
+}
+
+- (void)_styleTouchZoneView:(UIView *)v {
+    if (g_showTouchZoneOverlay) {
+        v.backgroundColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.34];
+        v.layer.borderWidth = 1.2;
+        v.layer.borderColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.88].CGColor;
+    } else {
+        v.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];
+        v.layer.borderWidth = 0.0;
+        v.layer.borderColor = nil;
+    }
+}
+
+/**
+ * 统一更新 4 个真实触控热区视图（它们本身既是实际接管手势的 View，开启红框时也直接染红，100% 物理一致）
+ */
+- (void)_updateTouchZonesForSize:(CGSize)sz expanded:(BOOL)expanded {
+    BOOL active = (expanded && !_isPillVisible && sz.width > 10.0 && sz.height > 10.0);
+    _topTouchOverlay.hidden = !active;
+    _bottomTouchOverlay.hidden = !active;
+    _bottomLeftCornerOverlay.hidden = !active;
+    _bottomRightCornerOverlay.hidden = !active;
+    _leftDragEdge.frame = CGRectZero;
+    _rightDragEdge.frame = CGRectZero;
+
+    if (!active) return;
+
+    CGFloat topInH    = g_topBarInnerHeight;
+    CGFloat topOutH   = g_topBarOuterHeight;
+    CGFloat cornerIn  = g_cornerInnerSize;
+    CGFloat cornerOut = g_cornerOuterSize;
+    CGFloat barW      = g_bottomBarWidth;
+    CGFloat barInH    = g_bottomBarInnerHeight;
+    CGFloat barOutH   = g_bottomBarOuterHeight;
+
+    _topTouchOverlay.frame = CGRectMake((sz.width - 88.0) * 0.5, -topOutH, 88.0, topInH + topOutH);
+    _bottomTouchOverlay.frame = CGRectMake((sz.width - barW) * 0.5, sz.height - barInH, barW, barInH + barOutH);
+    [self _styleTouchZoneView:_topTouchOverlay];
+    [self _styleTouchZoneView:_bottomTouchOverlay];
+
+    // 左右底角使用与外观弧线同形状的加粗弧形带（非正方形），同时驱动真实触控与红框显示
+    [(HFCornerArcTouchView *)_bottomLeftCornerOverlay configureForIsLeft:YES
+                                                              windowSize:sz
+                                                            cornerRadius:28.0
+                                                          innerThickness:cornerIn
+                                                          outerThickness:cornerOut
+                                                            showDebugRed:g_showTouchZoneOverlay];
+    [(HFCornerArcTouchView *)_bottomRightCornerOverlay configureForIsLeft:NO
+                                                               windowSize:sz
+                                                             cornerRadius:28.0
+                                                           innerThickness:cornerIn
+                                                           outerThickness:cornerOut
+                                                             showDebugRed:g_showTouchZoneOverlay];
+
+    [_windowWrapperView bringSubviewToFront:_topTouchOverlay];
+    [_windowWrapperView bringSubviewToFront:_bottomTouchOverlay];
+    [_windowWrapperView bringSubviewToFront:_bottomLeftCornerOverlay];
+    [_windowWrapperView bringSubviewToFront:_bottomRightCornerOverlay];
+}
+
+- (void)_setWindowCornerRadius:(CGFloat)radius {
+    self.containerBlurView.layer.cornerRadius = radius;
+    self.shellOutlineView.layer.cornerRadius = radius + 3.5;
+}
+
+#pragma mark - 生命周期与视图搭建
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor clearColor];
+
+    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    CGFloat aspect = (screenW > 0) ? (screenH / screenW) : 2.16;
+
+    // 小窗初始尺寸：宽度 110pt，高度按屏幕纵横比计算，默认停靠右上角
+    CGFloat miniW = 110.0;
+    CGFloat miniH = miniW * aspect;
+    self.miniFrame = CGRectMake(screenW - miniW - 12.0, 70.0, miniW, miniH);
+
+    // 大窗初始尺寸：屏幕宽度 82%，居中显示
+    CGFloat expW = screenW * 0.82;
+    CGFloat expH = expW * aspect;
+    self.expandedFrame = CGRectMake((screenW - expW) * 0.5, (screenH - expH) * 0.5, expW, expH);
+
+    // 父容器包装视图：同时承载半透明 PP 手机壳白边与悬浮毛玻璃本体，保证所有位移动画与拖拽 100% 物理绑定、绝不残留错位
+    _windowWrapperView = [[UIView alloc] initWithFrame:self.miniFrame];
+    _windowWrapperView.backgroundColor = [UIColor clearColor];
+    _windowWrapperView.clipsToBounds = NO;
+    [self.view addSubview:_windowWrapperView];
+
+    // 挂起态半透明 PP 手机壳质感白色轮廓框（作为父容器底层子视图，外扩 3.5pt 并随父容器自动缩放）
+    _shellOutlineView = [[UIView alloc] initWithFrame:CGRectInset(_windowWrapperView.bounds, -3.5, -3.5)];
+    _shellOutlineView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _shellOutlineView.userInteractionEnabled = NO;
+    _shellOutlineView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    _shellOutlineView.layer.borderWidth = 3.0;
+    _shellOutlineView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.68].CGColor;
+    _shellOutlineView.layer.cornerRadius = 23.5;
+    _shellOutlineView.layer.shadowColor = [UIColor whiteColor].CGColor;
+    _shellOutlineView.layer.shadowOpacity = 0.35f;
+    _shellOutlineView.layer.shadowRadius = 6.0;
+    _shellOutlineView.layer.shadowOffset = CGSizeZero;
+    _shellOutlineView.alpha = 0.0;
+    [_windowWrapperView addSubview:_shellOutlineView];
+
+    // 毛玻璃悬浮容器（UIBlurEffectStyleSystemUltraThinMaterial = 18）
+    UIBlurEffect *blur = [UIBlurEffect effectWithStyle:(UIBlurEffectStyle)18];
+    _containerBlurView = [[UIVisualEffectView alloc] initWithEffect:blur];
+    _containerBlurView.frame = _windowWrapperView.bounds;
+    _containerBlurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _containerBlurView.layer.masksToBounds = YES;
+    _containerBlurView.layer.shadowColor = [UIColor blackColor].CGColor;
+    _containerBlurView.layer.shadowOpacity = 0.3f;
+    _containerBlurView.layer.shadowRadius = 20.0;
+    _containerBlurView.layer.shadowOffset = CGSizeMake(0.0, 10.0);
+    [_windowWrapperView addSubview:_containerBlurView];
+
+    // App Scene 承载视图
+    _contentView = [[UIView alloc] initWithFrame:_containerBlurView.bounds];
+    _contentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _contentView.clipsToBounds = YES;
+    [_containerBlurView.contentView addSubview:_contentView];
+
+    // 极低透明度的点击拦截层（用于小窗/贴边态拦截触摸，防止误触 App 内部）
+    UIColor *touchHitColor = [UIColor colorWithWhite:0.0 alpha:0.01];
+    _touchBlockerView = [[UIView alloc] initWithFrame:_containerBlurView.bounds];
+    _touchBlockerView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _touchBlockerView.backgroundColor = touchHitColor;
+    [_containerBlurView.contentView addSubview:_touchBlockerView];
+
+    // 大窗 4 个真实触控热区视图（左右底角为精确弧形带，顶部与底部横条为窄条，与红框完全合一）
+    _topTouchOverlay = [self _makeRealTouchZoneView];
+    _bottomTouchOverlay = [self _makeRealTouchZoneView];
+    _bottomLeftCornerOverlay = [[HFCornerArcTouchView alloc] initWithFrame:CGRectZero];
+    _bottomRightCornerOverlay = [[HFCornerArcTouchView alloc] initWithFrame:CGRectZero];
+    [_windowWrapperView addSubview:_topTouchOverlay];
+    [_windowWrapperView addSubview:_bottomTouchOverlay];
+    [_windowWrapperView addSubview:_bottomLeftCornerOverlay];
+    [_windowWrapperView addSubview:_bottomRightCornerOverlay];
+
+    // 顶部居中横条（纯中性灰胶囊，无白边，黑底白底均自然清晰）
+    _headerHandleBar = [[UIView alloc] initWithFrame:CGRectMake((self.expandedFrame.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0)];
+    _headerHandleBar.layer.cornerRadius = 2.5;
+    [_containerBlurView.contentView addSubview:_headerHandleBar];
+
+    // 底部居中横条（小米风格常驻显示：下拉直接全屏，慢拖至顶角挂起，快甩关闭；无白边）
+    _bottomHandleBar = [[UIView alloc] initWithFrame:CGRectMake((self.expandedFrame.size.width - 56.0) * 0.5, self.expandedFrame.size.height - 9.0, 56.0, 4.5)];
+    _bottomHandleBar.layer.cornerRadius = 2.25;
+    _bottomHandleBar.alpha = 0.0;
+    _bottomHandleBar.transform = CGAffineTransformMakeScale(0.35, 1.0);
+    [_containerBlurView.contentView addSubview:_bottomHandleBar];
+
+    // 底部左右圆弧缩放手柄（小米风格外侧弧线，紧贴窗口底部左右圆角；仅大窗态显示）
+    _bottomLeftArcView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 44.0, 44.0)];
+    _bottomLeftArcView.userInteractionEnabled = NO;
+    _bottomLeftArcView.backgroundColor = [UIColor clearColor];
+    _bottomLeftArcView.alpha = 0.0;
+    _bottomLeftArcLayer = [CAShapeLayer layer];
+    _bottomLeftArcLayer.fillColor = [UIColor clearColor].CGColor;
+    _bottomLeftArcLayer.lineWidth = 4.0;
+    _bottomLeftArcLayer.lineCap = kCALineCapRound;
+    _bottomLeftArcLayer.shadowColor = [UIColor blackColor].CGColor;
+    _bottomLeftArcLayer.shadowOpacity = 0.4f;
+    _bottomLeftArcLayer.shadowRadius = 3.0;
+    _bottomLeftArcLayer.shadowOffset = CGSizeMake(0.0, 1.0);
+    // 左下角圆弧（圆心在右上角 (36, 8)，半径 31，从 105° 到 165°）
+    UIBezierPath *leftArcPath = [UIBezierPath bezierPathWithArcCenter:CGPointMake(36.0, 8.0)
+                                                               radius:31.0
+                                                           startAngle:(105.0 * M_PI / 180.0)
+                                                             endAngle:(165.0 * M_PI / 180.0)
+                                                            clockwise:YES];
+    _bottomLeftArcLayer.path = leftArcPath.CGPath;
+    [_bottomLeftArcView.layer addSublayer:_bottomLeftArcLayer];
+    [self.view addSubview:_bottomLeftArcView];
+
+    _bottomRightArcView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 44.0, 44.0)];
+    _bottomRightArcView.userInteractionEnabled = NO;
+    _bottomRightArcView.backgroundColor = [UIColor clearColor];
+    _bottomRightArcView.alpha = 0.0;
+    _bottomRightArcLayer = [CAShapeLayer layer];
+    _bottomRightArcLayer.fillColor = [UIColor clearColor].CGColor;
+    _bottomRightArcLayer.lineWidth = 4.0;
+    _bottomRightArcLayer.lineCap = kCALineCapRound;
+    _bottomRightArcLayer.shadowColor = [UIColor blackColor].CGColor;
+    _bottomRightArcLayer.shadowOpacity = 0.4f;
+    _bottomRightArcLayer.shadowRadius = 3.0;
+    _bottomRightArcLayer.shadowOffset = CGSizeMake(0.0, 1.0);
+    // 右下角圆弧（圆心在左上角 (8, 8)，半径 31，从 15° 到 75°）
+    UIBezierPath *rightArcPath = [UIBezierPath bezierPathWithArcCenter:CGPointMake(8.0, 8.0)
+                                                                radius:31.0
+                                                            startAngle:(15.0 * M_PI / 180.0)
+                                                              endAngle:(75.0 * M_PI / 180.0)
+                                                             clockwise:YES];
+    _bottomRightArcLayer.path = rightArcPath.CGPath;
+    [_bottomRightArcView.layer addSublayer:_bottomRightArcLayer];
+    [self.view addSubview:_bottomRightArcView];
+
+    _actionHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+
+    // App 图标视图（用于启动遮罩以及贴边收起时的图标显示）
+    _appIconView = [[UIImageView alloc] initWithFrame:CGRectMake(0.0, 0.0, 48.0, 48.0)];
+    _appIconView.contentMode = UIViewContentModeScaleAspectFit;
+    _appIconView.clipsToBounds = YES;
+    _appIconView.alpha = 0.0;
+    [_containerBlurView.contentView addSubview:_appIconView];
+
+    // 长按微缩放反馈手势
+    _longPressGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLongPress:)];
+    _longPressGesture.minimumPressDuration = 0.15;
+    _longPressGesture.delegate = self;
+    [self.view addGestureRecognizer:_longPressGesture];
+
+    // 点击手势（小窗/贴边点击放大，大窗顶部点击呼出/收起胶囊）
+    _tapGesture = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap:)];
+    _tapGesture.delegate = self;
+    _tapGesture.cancelsTouchesInView = YES;
+    [self.view addGestureRecognizer:_tapGesture];
+
+    // 拖动手势（移动小窗/大窗、甩向角落变小窗、拖至侧边收起、上甩关闭）
+    _panGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+    _panGesture.delegate = self;
+    _panGesture.cancelsTouchesInView = YES;
+    [self.view addGestureRecognizer:_panGesture];
+
+    // 大窗左右两侧 16pt 拖动热区
+    _leftDragEdge = [[UIView alloc] init];
+    _leftDragEdge.backgroundColor = touchHitColor;
+    [_containerBlurView.contentView addSubview:_leftDragEdge];
+
+    _rightDragEdge = [[UIView alloc] init];
+    _rightDragEdge.backgroundColor = touchHitColor;
+    [_containerBlurView.contentView addSubview:_rightDragEdge];
+
+    // 胶囊展开时的全小窗点击收回遮罩（展开时拦截小窗内任意位置点击，直接收回胶囊而不误触 App）
+    _pillDismissOverlay = [[UIView alloc] initWithFrame:_containerBlurView.bounds];
+    _pillDismissOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _pillDismissOverlay.backgroundColor = touchHitColor;
+    _pillDismissOverlay.hidden = YES;
+    [_containerBlurView.contentView addSubview:_pillDismissOverlay];
+
+    // 顶部悬浮小胶囊操作栏（采用毛玻璃 + 细描边 + 阴影，确保纯白/纯黑背景下都清晰可辨）
+    _pillContainer = [[UIView alloc] initWithFrame:CGRectZero];
+    _pillContainer.layer.cornerRadius = 18.0;
+    _pillContainer.layer.masksToBounds = NO;
+    _pillContainer.layer.shadowColor = [UIColor blackColor].CGColor;
+    _pillContainer.layer.shadowOpacity = 0.22f;
+    _pillContainer.layer.shadowRadius = 10.0;
+    _pillContainer.layer.shadowOffset = CGSizeMake(0.0, 4.0);
+    _pillDismissOverlay.hidden = YES;
+    _pillContainer.hidden = YES;
+    _pillContainer.alpha = 0.0;
+    [_containerBlurView.contentView addSubview:_pillContainer];
+
+    _pillBlurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
+    _pillBlurView.frame = _pillContainer.bounds;
+    _pillBlurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _pillBlurView.layer.cornerRadius = 18.0;
+    _pillBlurView.layer.masksToBounds = YES;
+    _pillBlurView.layer.borderWidth = 0.5;
+    [_pillContainer addSubview:_pillBlurView];
+
+    _pillDockBtn = [self _makePillButtonWithSymbol:@"arrow.left.and.right" action:@selector(_pillDockTapped:) label:@"靠边"];
+    _pillMiniBtn = [self _makePillButtonWithSymbol:@"arrow.down" action:@selector(_pillMiniTapped:) label:@"小窗"];
+    _pillCloseOnlyBtn = [self _makePillButtonWithSymbol:@"xmark" action:@selector(_pillCloseOnlyTapped:) label:@"关闭"];
+
+    _pillStackView = [[UIStackView alloc] initWithArrangedSubviews:@[
+        _pillDockBtn, _pillMiniBtn, _pillCloseOnlyBtn
+    ]];
+    _pillStackView.axis = UILayoutConstraintAxisHorizontal;
+    _pillStackView.distribution = UIStackViewDistributionEqualSpacing;
+    _pillStackView.alignment = UIStackViewAlignmentCenter;
+    _pillStackView.spacing = 12.0;
+    _pillStackView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_pillBlurView.contentView addSubview:_pillStackView];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_pillStackView.centerXAnchor constraintEqualToAnchor:_pillBlurView.contentView.centerXAnchor],
+        [_pillStackView.centerYAnchor constraintEqualToAnchor:_pillBlurView.contentView.centerYAnchor],
+        [_pillStackView.leadingAnchor constraintEqualToAnchor:_pillBlurView.contentView.leadingAnchor constant:14.0],
+        [_pillStackView.trailingAnchor constraintEqualToAnchor:_pillBlurView.contentView.trailingAnchor constant:-14.0],
+    ]];
+
+    [self _updateAdaptiveChromeAppearance];
+
+    _isPillVisible = NO;
+    _currentState = HyperFloatingStateHidden;
+    _stateBeforeDock = HyperFloatingStateExpanded;
+    _retryCount = 0;
+    _presenterRetryCount = 0;
+    _isPresenterFallback = NO;
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(_prefsDidReload)
+                                                 name:kHFPrefsReloadedNotification
+                                               object:nil];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self syncSceneFrame];
+}
+
+#pragma mark - 手势代理（控制大窗热区，避免拦截 App 内部正常点击）
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    CGPoint ptInSelf = [touch locationInView:self.view];
+
+    // 非大窗态（小窗/贴边态）整个容器都响应点击、长按与拖动
+    if (_currentState != HyperFloatingStateExpanded) {
+        CGRect hitArea = CGRectInset(self.windowWrapperView.frame, -24.0, -24.0);
+        if (!CGRectContainsPoint(hitArea, ptInSelf)) {
+            return NO;
+        }
+        if (gestureRecognizer == _panGesture) {
+            _pendingPanMode = HyperPanModeMove;
+            _panTouchDownInView = ptInSelf;
+        }
+        return YES;
+    }
+
+    UIView *v = touch.view;
+    if (gestureRecognizer == _tapGesture) {
+        if (_isPillVisible) {
+            CGPoint pt = [touch locationInView:self.windowWrapperView];
+            return CGRectContainsPoint(self.windowWrapperView.bounds, pt) && !CGRectContainsPoint(_pillContainer.frame, pt);
+        }
+        // 大窗态仅顶部横条真实热区视图响应点击呼出胶囊
+        return (v == _topTouchOverlay);
+    }
+
+    if (gestureRecognizer == _panGesture) {
+        if (_isPillVisible) {
+            _pendingPanMode = HyperPanModeNone;
+            return NO;
+        }
+        // 直接按命中的真实热区视图锁定模式，100% 与红框一致，绝无偏移或虚假热区
+        _panTouchDownInView = ptInSelf;
+        if (v == _bottomLeftCornerOverlay) {
+            _pendingPanMode = HyperPanModeResizeBottomLeft;
+            return YES;
+        }
+        if (v == _bottomRightCornerOverlay) {
+            _pendingPanMode = HyperPanModeResizeBottomRight;
+            return YES;
+        }
+        if (v == _bottomTouchOverlay) {
+            _pendingPanMode = HyperPanModeBottomBar;
+            return YES;
+        }
+        if (v == _topTouchOverlay) {
+            _pendingPanMode = HyperPanModeMove;
+            return YES;
+        }
+        _pendingPanMode = HyperPanModeNone;
+        return NO;
+    }
+
+    if (gestureRecognizer == _longPressGesture) {
+        if (_isPillVisible) return NO;
+        return (v == _topTouchOverlay);
+    }
+
+    return NO;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+
+#pragma mark - 边框深浅色适配
+
+- (UIColor *)adaptiveBorderColor {
+    BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    return [UIColor colorWithWhite:(isDark ? 0.0 : 1.0) alpha:0.45];
+}
+
+#pragma mark - LayerManager KVO（监听键盘弹出/图层变化，实时重建 LayerHostView）
+
+- (void)startObservingLayerManager:(id)layerManager {
+    [self stopObservingLayerManager];
+    if (!layerManager) return;
+    self.observedLayerManager = layerManager;
+    @try {
+        [layerManager addObserver:self forKeyPath:@"layers" options:NSKeyValueObservingOptionNew context:NULL];
+    } @catch (NSException *e) {
+        HFLog(@"startObservingLayerManager exception: %@", e);
+    }
+}
+
+- (void)stopObservingLayerManager {
+    if (self.observedLayerManager) {
+        @try {
+            [self.observedLayerManager removeObserver:self forKeyPath:@"layers"];
+        } @catch (NSException *e) {
+            HFLog(@"stopObservingLayerManager exception: %@", e);
+        }
+        self.observedLayerManager = nil;
+    }
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSKeyValueChangeKey, id> *)change context:(void *)context {
+    if ([keyPath isEqualToString:@"layers"] && object == self.observedLayerManager) {
+        if (![NSThread isMainThread]) {
+            __weak typeof(self) weakSelf = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+            });
+            return;
+        }
+        // 当 Scene 的 layers 发生变化（例如输入法键盘弹出/收起、外部图层变化）时重新拉取 LayerHostView
+        if (self.hostedFBScene && self.hostedView && !self.isPresenterFallback) {
+            UIView *newHostView = [self fetchHostViewFromScene:self.hostedFBScene];
+            if (newHostView && newHostView.subviews.count > 0) {
+                [self injectHostView:newHostView isPresenter:NO];
+            }
+        }
+    }
+}
+
+#pragma mark - 自然 FBScene 激活与图层提取（PullOver-X 键盘与图层托管核心）
+
+- (void)ensureSceneActive:(FBScene *)scene {
+    if (!scene) return;
+    @try {
+        if ([scene respondsToSelector:@selector(updateSettingsWithBlock:)]) {
+            [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+                if ([settings respondsToSelector:@selector(setForeground:)]) {
+                    settings.foreground = YES;
+                }
+                if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) {
+                    settings.deactivationReasons = 0;
+                }
+                if ([settings respondsToSelector:@selector(setBackgrounded:)]) {
+                    settings.backgrounded = NO;
+                }
+                if ([settings respondsToSelector:@selector(setSuspended:)]) {
+                    settings.suspended = NO;
+                }
+            }];
+        }
+
+        id uiScene = [scene valueForKey:@"_scene"];
+        Class uiSceneClass = NSClassFromString(@"UIScene");
+        if (uiSceneClass && [uiScene isKindOfClass:uiSceneClass]) {
+            if ([uiScene respondsToSelector:@selector(_prepareForResume)]) {
+                [uiScene _prepareForResume];
+            }
+            if ([uiScene respondsToSelector:@selector(_readySceneForConnection)]) {
+                [uiScene _readySceneForConnection];
+            }
+        }
+    } @catch (NSException *e) {
+        HFLog(@"ensureSceneActive exception: %@", e);
+    }
+}
+
+/**
+ * 从自然 FBScene 提取所有渲染图层并构建托管视图：
+ * - 键盘图层（isKeyboardLayer == YES）：使用 _UIKeyboardLayerHostView(initWithKeyboardLayer:owningScene:)，
+ *   使键盘严格跟随小窗边界缩放与显示；
+ * - 外部 Scene 图层（externalSceneID != nil）：使用 _UIExternalSceneLayerHostView(initWithSceneLayer:parentScene:)；
+ * - 普通上下文图层：使用 _UIContextLayerHostView(initWithSceneLayer:)。
+ */
+- (UIView *)fetchHostViewFromScene:(FBScene *)scene {
+    if (!scene) return nil;
+
+    id layerManager = nil;
+    for (NSString *key in @[@"_layerManager", @"layerManager"]) {
+        @try {
+            layerManager = [scene valueForKey:key];
+            if (layerManager) break;
+        } @catch (__unused NSException *e) {}
+    }
+
+    NSArray *layers = nil;
+    if (layerManager) {
+        @try {
+            id raw = [layerManager valueForKey:@"layers"];
+            if ([raw isKindOfClass:[NSArray class]]) {
+                layers = (NSArray *)raw;
+            } else if ([raw isKindOfClass:[NSSet class]]) {
+                layers = [(NSSet *)raw allObjects];
+            } else if ([raw respondsToSelector:@selector(array)]) {
+                layers = [raw performSelector:@selector(array)];
+            }
+        } @catch (__unused NSException *e) {}
+    }
+
+    if (!layers || layers.count == 0) {
+        @try {
+            id raw = [scene valueForKey:@"layers"];
+            if ([raw isKindOfClass:[NSArray class]]) {
+                layers = (NSArray *)raw;
+            } else if ([raw isKindOfClass:[NSSet class]]) {
+                layers = [(NSSet *)raw allObjects];
+            } else if ([raw respondsToSelector:@selector(array)]) {
+                layers = [raw performSelector:@selector(array)];
+            }
+        } @catch (__unused NSException *e) {}
+    }
+
+    if (!layers || layers.count == 0) {
+        return nil;
+    }
+
+    UIView *container = [[UIView alloc] initWithFrame:self.contentView.bounds];
+    container.backgroundColor = [UIColor clearColor];
+    container.clipsToBounds = YES;
+    container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+    Class contextHostCls  = NSClassFromString(@"_UIContextLayerHostView");
+    Class keyboardHostCls = NSClassFromString(@"_UIKeyboardLayerHostView");
+    Class externalHostCls = NSClassFromString(@"_UIExternalSceneLayerHostView");
+
+    SEL initContextSel  = NSSelectorFromString(@"initWithSceneLayer:");
+    SEL initKeyboardSel = NSSelectorFromString(@"initWithKeyboardLayer:owningScene:");
+    SEL initExternalSel = NSSelectorFromString(@"initWithSceneLayer:parentScene:");
+
+    for (id layer in layers) {
+        @try {
+            id externalSceneID = nil;
+            if ([layer respondsToSelector:@selector(externalSceneID)]) {
+                externalSceneID = ((id (*)(id, SEL))objc_msgSend)(layer, @selector(externalSceneID));
+            }
+
+            UIView *layerHost = nil;
+            BOOL isKbd = ([layer respondsToSelector:@selector(isKeyboardLayer)] &&
+                          ((BOOL (*)(id, SEL))objc_msgSend)(layer, @selector(isKeyboardLayer)));
+
+            if (isKbd && keyboardHostCls && [keyboardHostCls instancesRespondToSelector:initKeyboardSel]) {
+                layerHost = ((id (*)(id, SEL, id, id))objc_msgSend)([keyboardHostCls alloc], initKeyboardSel, layer, scene);
+            } else if (externalSceneID && externalHostCls && [externalHostCls instancesRespondToSelector:initExternalSel]) {
+                layerHost = ((id (*)(id, SEL, id, id))objc_msgSend)([externalHostCls alloc], initExternalSel, layer, scene);
+            } else if (contextHostCls && [contextHostCls instancesRespondToSelector:initContextSel]) {
+                layerHost = ((id (*)(id, SEL, id))objc_msgSend)([contextHostCls alloc], initContextSel, layer);
+            }
+
+            if (layerHost) {
+                layerHost.frame = container.bounds;
+                layerHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                layerHost.clipsToBounds = YES;
+                [container addSubview:layerHost];
+            }
+        } @catch (NSException *e) {
+            HFLog(@"fetchHostViewFromScene layer error: %@", e);
+        }
+    }
+
+    return (container.subviews.count > 0) ? container : nil;
+}
+
+- (void)retryFetchHostView:(FBScene *)scene maxAttempts:(NSInteger)maxAttempts delay:(NSTimeInterval)delay {
+    if (!scene || self.retryCount >= maxAttempts) {
+        if (self.isCustomScene) {
+            // 自定义 Scene 多次重试无图层，销毁之并回退查找自然 Scene
+            if (self.hostedFBScene) {
+                Class smCls = NSClassFromString(@"FBSceneManager");
+                id sm = smCls ? [smCls sharedInstance] : nil;
+                if (sm && self.sceneID && [sm respondsToSelector:@selector(destroyScene:withTransitionContext:)]) {
+                    [sm destroyScene:self.sceneID withTransitionContext:nil];
+                }
+                self.hostedFBScene = nil;
+            }
+            self.isCustomScene = NO;
+            FBScene *natural = [self findExistingSceneForBundleID:g_hostedBundleID application:nil];
+            if (natural) {
+                [self setupHostedScene:natural isCustom:NO maxAttempts:10];
+            } else {
+                [self fallbackToPresenter:scene];
+            }
+        } else {
+            [self fallbackToPresenter:scene];
+        }
+        return;
+    }
+
+    self.retryCount += 1;
+
+    // 若当前在用自定义 Scene，重试期间如果系统自然 Scene 已就绪，则优先切回自然 Scene
+    if (self.isCustomScene && g_hostedBundleID) {
+        FBScene *natural = [self findExistingSceneForBundleID:g_hostedBundleID application:nil];
+        if (natural) {
+            HFLog(@"Switching from custom scene to natural scene: %@", natural.identifier);
+            if (self.hostedFBScene) {
+                Class smCls = NSClassFromString(@"FBSceneManager");
+                id sm = smCls ? [smCls sharedInstance] : nil;
+                if (sm && self.sceneID && [sm respondsToSelector:@selector(destroyScene:withTransitionContext:)]) {
+                    [sm destroyScene:self.sceneID withTransitionContext:nil];
+                }
+                self.hostedFBScene = nil;
+            }
+            self.isCustomScene = NO;
+            self.sceneID = nil;
+            [self setupHostedScene:natural isCustom:NO maxAttempts:10];
+            return;
+        }
+    }
+
+    [self ensureSceneActive:scene];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.hostedFBScene != scene) return;
+        UIView *hostView = [self fetchHostViewFromScene:scene];
+        if (hostView && hostView.subviews.count > 0) {
+            [self injectHostView:hostView isPresenter:NO];
+        } else {
+            [self retryFetchHostView:scene maxAttempts:maxAttempts delay:0.15];
+        }
+    });
+}
+
+- (void)injectHostView:(UIView *)hostView isPresenter:(BOOL)isPresenter {
+    if (!hostView) return;
+
+    [self stopObservingLayerManager];
+
+    for (UIView *sub in self.contentView.subviews) {
+        [sub removeFromSuperview];
+    }
+
+    if (self.scenePresenter && !isPresenter) {
+        [self.scenePresenter deactivate];
+        [self.scenePresenter invalidate];
+        self.scenePresenter = nil;
+    }
+
+    hostView.frame = self.contentView.bounds;
+    hostView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    hostView.clipsToBounds = YES;
+    hostView.backgroundColor = [UIColor clearColor];
+    [self.contentView addSubview:hostView];
+    [self.contentView sendSubviewToBack:hostView];
+
+    self.hostedView = hostView;
+    self.isPresenterFallback = isPresenter;
+    [self syncSceneFrame];
+
+    // 启动遮罩图标平滑淡出，显现真实画面
+    if (self.appIconView.alpha > 0.01) {
+        [UIView animateWithDuration:0.18 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            self.appIconView.alpha = 0.0;
+            self.contentView.alpha = 1.0;
+        } completion:nil];
+    }
+
+    // 非 Presenter 回退模式下，重新挂载 LayerManager KVO 以监听键盘图层
+    if (!isPresenter && self.hostedFBScene) {
+        id layerManager = nil;
+        for (NSString *key in @[@"_layerManager", @"layerManager"]) {
+            @try {
+                layerManager = [self.hostedFBScene valueForKey:key];
+                if (layerManager) break;
+            } @catch (__unused NSException *e) {}
+        }
+        if (layerManager) {
+            [self startObservingLayerManager:layerManager];
+        }
+    }
+}
+
+#pragma mark - Presenter 回退机制
+
+- (void)fallbackToPresenter:(FBScene *)scene {
+    if ((self.hostedView && !self.isPresenterFallback) || self.scenePresenter) {
+        return;
+    }
+    if (!scene || ![scene respondsToSelector:@selector(uiPresentationManager)]) {
+        return;
+    }
+
+    id presentationManager = [scene uiPresentationManager];
+    if (!presentationManager) return;
+
+    NSString *presenterID = [NSString stringWithFormat:@"hypercc-presenter-%@", self.sceneID ?: @"unknown"];
+    HFLog(@"Falling back to _UIScenePresenter: %@", presenterID);
+    self.scenePresenter = [presentationManager createPresenterWithIdentifier:presenterID];
+    if (!self.scenePresenter) return;
+
+    [self.scenePresenter modifyPresentationContext:^(id context) {
+        if ([context respondsToSelector:@selector(setAppearanceStyle:)]) {
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(context, @selector(setAppearanceStyle:), 0);
+        }
+    }];
+
+    @try {
+        SEL updateClientSel = NSSelectorFromString(@"_updateClientSettings");
+        if ([self.scenePresenter respondsToSelector:updateClientSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(self.scenePresenter, updateClientSel);
+        }
+    } @catch (__unused NSException *e) {}
+
+    [self.scenePresenter activate];
+    self.presenterRetryCount = 0;
+    [self performSelector:@selector(attemptPresenterInjection) withObject:nil afterDelay:0.1];
+}
+
+- (void)attemptPresenterInjection {
+    if (!self.scenePresenter || self.presenterRetryCount > 4) return;
+    self.presenterRetryCount += 1;
+
+    UIView *presView = self.scenePresenter.presentationView;
+    if (presView) {
+        [self injectHostView:presView isPresenter:YES];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self syncSceneFrame];
+            [self.hostedView setNeedsDisplay];
+        });
+        self.presenterRetryCount = 5;
+    } else {
+        [self performSelector:@selector(attemptPresenterInjection) withObject:nil afterDelay:0.2];
+    }
+}
+
+#pragma mark - 查找自然 Scene 与创建自定义 Scene
+
+- (FBScene *)findExistingSceneForBundleID:(NSString *)bundleID application:(id)application {
+    if (bundleID.length == 0) return nil;
+
+    Class smCls = NSClassFromString(@"FBSceneManager");
+    id sm = (smCls && [smCls respondsToSelector:@selector(sharedInstance)]) ? [smCls sharedInstance] : nil;
+
+    __block FBScene *bestScene = nil;
+    __block NSInteger bestScore = NSIntegerMin;
+
+    if (sm && [sm respondsToSelector:@selector(enumerateScenesWithBlock:)]) {
+        [sm enumerateScenesWithBlock:^(FBScene *scene) {
+            if (![scene respondsToSelector:@selector(identifier)]) return;
+            NSString *ident = scene.identifier;
+            if (!ident || ![ident containsString:bundleID]) return;
+
+            // 评分优先匹配 "bundleID-" 前缀的主场景，且有效/活跃/前台加权
+            NSInteger score = [ident hasPrefix:[bundleID stringByAppendingString:@"-"]] ? 100 : 10;
+            if ([scene respondsToSelector:@selector(isValid)] && [scene isValid]) score += 10;
+            if ([scene respondsToSelector:@selector(isActive)] && [scene isActive]) score += 5;
+            if ([scene respondsToSelector:@selector(isForeground)] && [scene isForeground]) score += 20;
+
+            if (score > bestScore) {
+                bestScore = score;
+                bestScene = scene;
+            }
+        }];
+    }
+
+    if (bestScene) return bestScene;
+
+    // 兜底：直接从 SBApplication 获取主场景
+    if (application) {
+        if ([application respondsToSelector:@selector(mainSceneHandle)]) {
+            id handle = [application mainSceneHandle];
+            if (handle && [handle respondsToSelector:@selector(scene)]) {
+                FBScene *s = [(SBApplicationSceneHandle *)handle scene];
+                if (s) return s;
+            }
+        }
+        if ([application respondsToSelector:@selector(mainScene)]) {
+            FBScene *s = [application mainScene];
+            if (s) return s;
+        }
+        @try {
+            FBScene *s = [application valueForKey:@"_mainScene"];
+            if (s) return s;
+            s = [application valueForKey:@"scene"];
+            if (s) return s;
+        } @catch (__unused NSException *e) {}
+    }
+
+    return nil;
+}
+
+- (void)setupHostedScene:(FBScene *)scene isCustom:(BOOL)isCustom maxAttempts:(NSInteger)maxAttempts {
+    if (!scene) return;
+    self.sceneID = scene.identifier;
+    self.hostedFBScene = scene;
+    self.isCustomScene = isCustom;
+    HFLog(@"setupHostedScene: %@ (isCustom=%d, maxAttempts=%ld)", self.sceneID, isCustom, (long)maxAttempts);
+
+    [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+        if ([settings respondsToSelector:@selector(setForeground:)]) settings.foreground = YES;
+        if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) settings.deactivationReasons = 0;
+        if ([settings respondsToSelector:@selector(setBackgrounded:)]) settings.backgrounded = NO;
+        if ([settings respondsToSelector:@selector(setSuspended:)]) settings.suspended = NO;
+    }];
+
+    [self ensureSceneActive:scene];
+
+    self.retryCount = 0;
+    self.presenterRetryCount = 0;
+    self.isPresenterFallback = NO;
+
+    // 延迟 0.1s（100,000,000 ns）后开始尝试拉取 LayerHostView
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.hostedFBScene != scene) return;
+        [self retryFetchHostView:scene maxAttempts:maxAttempts delay:0.15];
+    });
+}
+
+- (FBScene *)createCustomSceneForApp:(id)app bundleID:(NSString *)bundleID {
+    self.isCustomScene = YES;
+
+    Class rbsIdCls     = NSClassFromString(@"RBSProcessIdentity");
+    Class rbsPredCls   = NSClassFromString(@"RBSProcessPredicate");
+    Class fbProcMgrCls = NSClassFromString(@"FBProcessManager");
+    Class fbSceneMgrCls= NSClassFromString(@"FBSceneManager");
+    Class defCls       = NSClassFromString(@"FBSMutableSceneDefinition");
+    Class sceneIdCls   = NSClassFromString(@"FBSSceneIdentity");
+    Class clientIdCls  = NSClassFromString(@"FBSSceneClientIdentity");
+    Class specCls      = NSClassFromString(@"UIApplicationSceneSpecification");
+    Class paramsCls    = NSClassFromString(@"FBSMutableSceneParameters");
+    Class handleCls    = NSClassFromString(@"RBSProcessHandle");
+    Class cornerCls    = NSClassFromString(@"BSCornerRadiusConfiguration");
+
+    if (!rbsIdCls || !fbProcMgrCls || !fbSceneMgrCls || !defCls || !sceneIdCls || !clientIdCls || !specCls || !paramsCls) {
+        return nil;
+    }
+
+    @try {
+        id procIdentity = [rbsIdCls identityForEmbeddedApplicationIdentifier:bundleID];
+        id predicate = [rbsPredCls predicateMatchingIdentity:procIdentity];
+        id procMgr = [fbProcMgrCls sharedInstance];
+        RBSProcessHandle *handle = [handleCls handleForPredicate:predicate error:nil];
+        if (handle) {
+            self.hostedPid = [handle pid];
+            g_hostedPid = self.hostedPid;
+            if ([handle respondsToSelector:@selector(auditToken)] && [procMgr respondsToSelector:@selector(registerProcessForAuditToken:)]) {
+                audit_token_t token = [handle auditToken];
+                [procMgr registerProcessForAuditToken:token];
+            }
+        }
+
+        self.sceneID = [NSString stringWithFormat:@"hypercc-scene-%@-%@", bundleID, @(arc4random())];
+
+        FBSMutableSceneDefinition *definition = [defCls definition];
+        definition.identity = [sceneIdCls identityForIdentifier:self.sceneID];
+        definition.clientIdentity = [clientIdCls identityForProcessIdentity:procIdentity];
+        definition.specification = [specCls specification];
+
+        Class settingsCls = NSClassFromString(@"UIMutableApplicationSceneSettings");
+        Class clientSettingsCls = NSClassFromString(@"UIMutableApplicationSceneClientSettings");
+        if (!settingsCls || !clientSettingsCls) return nil;
+
+        FBSMutableSceneParameters *params = [paramsCls parametersForSpecification:definition.specification];
+        UIMutableApplicationSceneSettings *settings = [[settingsCls alloc] init];
+        settings.canShowAlerts = YES;
+        if (cornerCls) {
+            id cornerConfig = [[cornerCls alloc] initWithTopLeft:24.0 bottomLeft:24.0 bottomRight:24.0 topRight:24.0];
+            [settings setCornerRadiusConfiguration:cornerConfig];
+        }
+        [settings setDisplayConfiguration:[[UIScreen mainScreen] displayConfiguration]];
+        settings.foreground = YES;
+        settings.frame = [UIScreen mainScreen].bounds;
+        settings.interfaceOrientation = UIInterfaceOrientationPortrait;
+        settings.level = 1.0;
+        settings.statusBarDisabled = YES;
+        params.settings = settings;
+
+        UIMutableApplicationSceneClientSettings *clientSettings = [[clientSettingsCls alloc] init];
+        clientSettings.interfaceOrientation = UIInterfaceOrientationPortrait;
+        clientSettings.statusBarStyle = UIStatusBarStyleDefault;
+        params.clientSettings = clientSettings;
+
+        FBScene *created = [[fbSceneMgrCls sharedInstance] createSceneWithDefinition:definition initialParameters:params];
+        if (created) {
+            [self ensureSceneActive:created];
+        }
+        return created;
+    } @catch (NSException *e) {
+        HFLog(@"createCustomSceneForApp exception: %@", e);
+        return nil;
+    }
+}
+
+#pragma mark - 托管入口与清理
+
+- (void)hostApplication:(id)app {
+    [self stopObservingLayerManager];
+
+    if (self.hostedView) {
+        [self.hostedView removeFromSuperview];
+        self.hostedView = nil;
+    }
+
+    if (self.scenePresenter) {
+        [self.scenePresenter deactivate];
+        [self.scenePresenter invalidate];
+        self.scenePresenter = nil;
+    }
+
+    if (self.hostedFBScene) {
+        if (self.isCustomScene) {
+            Class smCls = NSClassFromString(@"FBSceneManager");
+            id sm = smCls ? [smCls sharedInstance] : nil;
+            if (sm && self.sceneID && [sm respondsToSelector:@selector(destroyScene:withTransitionContext:)]) {
+                [sm destroyScene:self.sceneID withTransitionContext:nil];
+            }
+        }
+        self.hostedFBScene = nil;
+    }
+
+    // 释放 RunningBoard 强制唤醒/保活断言
+    if (g_wakeAssertion) {
+        @try {
+            [g_wakeAssertion invalidate];
+        } @catch (__unused NSException *e) {}
+        g_wakeAssertion = nil;
+    }
+
+    self.retryCount = 0;
+    self.presenterRetryCount = 0;
+    self.isPresenterFallback = NO;
+    self.isCustomScene = NO;
+    self.sceneID = nil;
+
+    if (!app) {
+        g_hostedBundleID = nil;
+        g_hostedPid = 0;
+        self.hostedPid = 0;
+        HFLog(@"hostApplication:nil -> cleared floating state");
+        return;
+    }
+
+    NSString *bundleID = [app bundleIdentifier];
+    g_hostedBundleID = bundleID;
+
+    // 加载 App 图标作为启动遮罩与贴边图标
+    if (bundleID) {
+        UIImage *icon = [UIImage _applicationIconImageForBundleIdentifier:bundleID format:2 scale:[UIScreen mainScreen].scale];
+        self.appIconView.image = icon;
+    }
+
+    // 获取目标进程 PID
+    pid_t pid = 0;
+    if ([app respondsToSelector:@selector(pid)]) {
+        pid = [app pid];
+    } else if ([app respondsToSelector:@selector(processState)]) {
+        id ps = [app processState];
+        if (ps && [ps respondsToSelector:@selector(pid)]) {
+            pid = [ps pid];
+        }
+    }
+    self.hostedPid = pid;
+    g_hostedPid = pid;
+
+    // 通过 RunningBoard Assertion + SIGCONT 强制唤醒并防止目标 App 被系统挂起
+    if (pid > 0) {
+        @try {
+            Class targetCls = NSClassFromString(@"RBSTarget");
+            Class assertCls = NSClassFromString(@"RBSAssertion");
+            Class attrCls   = NSClassFromString(@"RBSLegacyAttribute");
+            if (targetCls && assertCls && attrCls) {
+                id target = [targetCls targetWithPid:pid];
+                NSMutableArray *attrs = [NSMutableArray array];
+                id attr = [attrCls attributeWithReason:10004 flags:0x1f];
+                if (attr) [attrs addObject:attr];
+                if (target && attrs.count > 0) {
+                    RBSAssertion *assertion = [[assertCls alloc] initWithExplanation:@"HyperCC_ForceWakeApp" target:target attributes:attrs];
+                    g_wakeAssertion = assertion;
+                    NSError *err = nil;
+                    [assertion acquireWithError:&err];
+                    if (err) {
+                        HFLog(@"RBSAssertion acquire error: %@", err);
+                    }
+                }
+            }
+        } @catch (NSException *e) {
+            HFLog(@"RBSAssertion exception: %@", e);
+        }
+        kill(pid, SIGCONT);
+    }
+
+    // 优先获取自然 FBScene（修复大部分 App 无法显示的核心思路）
+    FBScene *existing = [self findExistingSceneForBundleID:bundleID application:app];
+    if (existing) {
+        [self setupHostedScene:existing isCustom:NO maxAttempts:10];
+        return;
+    }
+
+    // 若未找到自然 Scene，检查是否当前前台 App 并尝试自定义 Scene 回退
+    UIApplication *sharedApp = [UIApplication sharedApplication];
+    id frontApp = nil;
+    if ([sharedApp respondsToSelector:@selector(_accessibilityFrontMostApplication)]) {
+        frontApp = [sharedApp _accessibilityFrontMostApplication];
+    }
+
+    if (frontApp && [[frontApp bundleIdentifier] isEqualToString:bundleID]) {
+        FBScene *custom = [self createCustomSceneForApp:app bundleID:bundleID];
+        if (custom) {
+            [self setupHostedScene:custom isCustom:YES maxAttempts:3];
+            return;
+        }
+    }
+
+    FBScene *retryExisting = [self findExistingSceneForBundleID:bundleID application:app];
+    if (retryExisting) {
+        [self setupHostedScene:retryExisting isCustom:NO maxAttempts:10];
+        return;
+    }
+
+    FBScene *fallbackCustom = [self createCustomSceneForApp:app bundleID:bundleID];
+    if (fallbackCustom) {
+        [self setupHostedScene:fallbackCustom isCustom:YES maxAttempts:4];
+    }
+}
+
+#pragma mark - 画面等比缩放同步
+
+- (void)syncSceneFrame {
+    if (!self.hostedFBScene) return;
+
+    CGSize contentSize = self.contentView.bounds.size;
+    if (contentSize.width == 0.0 || contentSize.height == 0.0) return;
+
+    if (!self.hostedView || self.hostedView.superview != self.contentView) return;
+
+    // 保持 hostedView 自身 bounds 为全屏尺寸，通过 CGAffineTransform 等比缩放至 contentView 尺寸
+    // 这样 App 内部排版及键盘边缘计算都会自然按小窗比例缩放
+    CGRect screenBounds = [UIScreen mainScreen].bounds;
+    self.hostedView.bounds = screenBounds;
+    self.hostedView.center = CGPointMake(contentSize.width * 0.5, contentSize.height * 0.5);
+
+    CGFloat scaleX = contentSize.width / screenBounds.size.width;
+    CGFloat scaleY = contentSize.height / screenBounds.size.height;
+    self.hostedView.transform = CGAffineTransformMakeScale(scaleX, scaleY);
+
+    [self.hostedView setNeedsLayout];
+    [self.hostedView layoutIfNeeded];
+
+    if (self.isPresenterFallback) {
+        [self.hostedView setNeedsDisplay];
+        [self.hostedView.layer setNeedsDisplay];
+    }
+}
+
+- (void)_performActionsForUIScene:(id)uiScene withUpdatedFBSScene:(id)fbsScene settingsDiff:(id)diff fromSettings:(id)oldSettings transitionContext:(id)ctx lifecycleActionType:(unsigned int)type {
+    if (self.hostedFBScene && diff) {
+        [self syncSceneFrame];
+    }
+}
+
+#pragma mark - 状态机切换动画
+
+- (void)switchToState:(HyperFloatingState)state animated:(BOOL)animated {
+    _currentState = state;
+
+    // 确保手势遮罩、图标、顶部/底部横条、胶囊收回遮罩与胶囊位于托管画面之上
+    [_containerBlurView.contentView bringSubviewToFront:_touchBlockerView];
+    [_containerBlurView.contentView bringSubviewToFront:_leftDragEdge];
+    [_containerBlurView.contentView bringSubviewToFront:_rightDragEdge];
+    [_containerBlurView.contentView bringSubviewToFront:_appIconView];
+    [_containerBlurView.contentView bringSubviewToFront:_headerHandleBar];
+    [_containerBlurView.contentView bringSubviewToFront:_bottomHandleBar];
+    [_containerBlurView.contentView bringSubviewToFront:_pillDismissOverlay];
+    [_containerBlurView.contentView bringSubviewToFront:_pillContainer];
+    [self.view bringSubviewToFront:_bottomLeftArcView];
+    [self.view bringSubviewToFront:_bottomRightArcView];
+
+    BOOL isExpanded = (state == HyperFloatingStateExpanded);
+    self.contentView.userInteractionEnabled = isExpanded;
+    self.touchBlockerView.hidden = isExpanded;
+
+    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    CGRect targetFrame = self.windowWrapperView.frame;
+    CGFloat targetAlpha = 1.0;
+    CGFloat targetRadius = 24.0;
+    BOOL showIconMask = NO;
+
+    switch (state) {
+        case HyperFloatingStateHidden:
+            targetFrame = CGRectMake(self.miniFrame.origin.x + 40.0, self.miniFrame.origin.y, 20.0, 20.0);
+            targetAlpha = 0.0;
+            targetRadius = 24.0;
+            showIconMask = NO;
+            break;
+        case HyperFloatingStateMini:
+            targetFrame = self.miniFrame;
+            targetAlpha = 1.0;
+            targetRadius = 20.0;
+            // 若真实画面尚未注入，显示 App 图标作为启动遮罩，视觉更快
+            showIconMask = (self.hostedView == nil);
+            break;
+        case HyperFloatingStateDockedLeft:
+            targetFrame = CGRectMake(-24.0, self.miniFrame.origin.y, 48.0, 48.0);
+            targetAlpha = 1.0;
+            targetRadius = 14.0;
+            showIconMask = YES;
+            break;
+        case HyperFloatingStateDockedRight:
+            targetFrame = CGRectMake(screenW - 24.0, self.miniFrame.origin.y, 48.0, 48.0);
+            targetAlpha = 1.0;
+            targetRadius = 14.0;
+            showIconMask = YES;
+            break;
+        case HyperFloatingStateExpanded:
+            targetFrame = self.expandedFrame;
+            targetAlpha = 1.0;
+            targetRadius = 28.0;
+            showIconMask = NO;
+            break;
+    }
+
+    [self _hidePillImmediately];
+
+    void (^animations)(void) = ^{
+        self.windowWrapperView.transform = CGAffineTransformIdentity;
+        self.windowWrapperView.frame = targetFrame;
+        self.windowWrapperView.alpha = targetAlpha;
+        [self _setWindowCornerRadius:targetRadius];
+
+        self.headerHandleBar.frame = CGRectMake((targetFrame.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
+        [self _layoutBottomChromeForFrame:targetFrame expanded:(state == HyperFloatingStateExpanded)];
+        [self _updateTouchZonesForSize:targetFrame.size expanded:(state == HyperFloatingStateExpanded)];
+        if (state != HyperFloatingStateMini) {
+            self.shellOutlineView.alpha = 0.0;
+        }
+
+        // 顶部横条仅在大窗态显示；缩至迷你挂起小窗或贴边态时直接隐藏
+        self.headerHandleBar.alpha = (state == HyperFloatingStateExpanded) ? 1.0 : 0.0;
+        self.contentView.alpha = showIconMask ? 0.0 : 1.0;
+
+        if (showIconMask) {
+            CGFloat iconSize = (state == HyperFloatingStateMini) ? 52.0 : (MIN(targetFrame.size.width, targetFrame.size.height) - 4.0);
+            CGFloat iconX = (targetFrame.size.width - iconSize) * 0.5;
+            CGFloat iconY = (targetFrame.size.height - iconSize) * 0.5;
+            self.appIconView.frame = CGRectMake(iconX, iconY, iconSize, iconSize);
+            self.appIconView.layer.cornerRadius = iconSize * 0.22;
+            self.appIconView.alpha = 1.0;
+
+            CGFloat scale = [UIScreen mainScreen].scale;
+            self.containerBlurView.layer.borderWidth = (state == HyperFloatingStateMini) ? 0.0 : (1.0 / scale);
+            self.containerBlurView.layer.borderColor = [self adaptiveBorderColor].CGColor;
+        } else {
+            self.appIconView.frame = CGRectMake(0.0, 0.0, 48.0, 48.0);
+            self.appIconView.layer.cornerRadius = 8.0;
+            self.appIconView.alpha = 0.0;
+
+            self.containerBlurView.layer.borderWidth = 0.5;
+            self.containerBlurView.layer.borderColor = [self adaptiveBorderColor].CGColor;
+        }
+
+        [self.view layoutIfNeeded];
+        [self syncSceneFrame];
+    };
+
+    void (^completion)(BOOL) = ^(BOOL finished) {
+        if (state == HyperFloatingStateHidden) {
+            [HyperFloatingWindow sharedInstance].hidden = YES;
+            [self hostApplication:nil];
+        }
+    };
+
+    if (state == HyperFloatingStateExpanded) {
+        [self wakeCornerArcs];
+    } else {
+        [self _cancelCornerArcsTimer];
+    }
+    if (state != HyperFloatingStateMini) {
+        [self _cancelShellOutlineTimer];
+    }
+
+    if (animated) {
+        [UIView animateWithDuration:0.5
+                              delay:0.0
+             usingSpringWithDamping:0.95
+              initialSpringVelocity:0.0
+                            options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                         animations:animations
+                         completion:completion];
+    } else {
+        animations();
+        completion(YES);
+    }
+}
+
+#pragma mark - 长按缩放反馈
+
+- (void)handleLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (_currentState != HyperFloatingStateMini && _currentState != HyperFloatingStateExpanded) {
+        return;
+    }
+
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        [UIView animateWithDuration:0.3
+                              delay:0.0
+             usingSpringWithDamping:0.85
+              initialSpringVelocity:0.0
+                            options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                         animations:^{
+            self.windowWrapperView.transform = CGAffineTransformMakeScale(1.04, 1.04);
+        } completion:nil];
+    } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
+        [UIView animateWithDuration:0.3
+                              delay:0.0
+             usingSpringWithDamping:0.85
+              initialSpringVelocity:0.0
+                            options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                         animations:^{
+            self.windowWrapperView.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
+}
+
+#pragma mark - 顶部小胶囊菜单
+
+- (UIButton *)_makePillButtonWithSymbol:(NSString *)symbolName action:(SEL)action label:(NSString *)label {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+    UIImage *img = [UIImage systemImageNamed:symbolName];
+
+    BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UIColor *tint = isDark ? [UIColor colorWithWhite:1.0 alpha:0.9] : [UIColor colorWithWhite:0.15 alpha:1.0];
+
+    if (img) {
+        [btn setImage:[img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+        btn.tintColor = tint;
+        btn.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    } else {
+        NSDictionary *fallbackMap = @{
+            @"arrow.left.and.right": @"↔",
+            @"arrow.down": @"↓",
+            @"chevron.up": @"⌃",
+            @"xmark": @"✕",
+            @"arrow.uturn.left": @"↩",
+        };
+        NSString *title = fallbackMap[symbolName] ?: @"●";
+        [btn setTitle:title forState:UIControlStateNormal];
+        btn.titleLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold];
+        [btn setTitleColor:tint forState:UIControlStateNormal];
+    }
+
+    btn.accessibilityLabel = label;
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    [btn.widthAnchor constraintEqualToConstant:30.0].active = YES;
+    [btn.heightAnchor constraintEqualToConstant:30.0].active = YES;
+    return btn;
+}
+
+- (void)_showPill {
+    if (_isPillVisible) return;
+    _isPillVisible = YES;
+
+    [_pillContainer.layer removeAllAnimations];
+    [_headerHandleBar.layer removeAllAnimations];
+
+    _pillDismissOverlay.hidden = NO;
+    [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:(_currentState == HyperFloatingStateExpanded)];
+    _pillContainer.hidden = NO;
+    _pillContainer.alpha = 0.0;
+    _pillContainer.transform = CGAffineTransformIdentity;
+    _pillContainer.frame = _headerHandleBar.frame;
+
+    _headerHandleBar.alpha = 1.0;
+    _headerHandleBar.transform = CGAffineTransformIdentity;
+
+    CGFloat pillW = 164.0;
+    CGFloat targetX = (self.containerBlurView.bounds.size.width - pillW) * 0.5;
+    CGRect targetPillFrame = CGRectMake(targetX, 8.0, pillW, 36.0);
+
+    [UIView animateWithDuration:0.48
+                          delay:0.0
+         usingSpringWithDamping:0.88
+          initialSpringVelocity:0.0
+                        options:(UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        self.headerHandleBar.alpha = 0.0;
+        self.headerHandleBar.transform = CGAffineTransformMakeScale(0.01, 0.01);
+        self.pillContainer.alpha = 1.0;
+        self.pillContainer.frame = targetPillFrame;
+    } completion:nil];
+}
+
+- (void)_hidePillImmediately {
+    if (!_isPillVisible) return;
+    _isPillVisible = NO;
+
+    [_pillContainer.layer removeAllAnimations];
+    [_headerHandleBar.layer removeAllAnimations];
+
+    _pillDismissOverlay.hidden = YES;
+    _pillContainer.hidden = YES;
+    _pillContainer.alpha = 0.0;
+    _pillContainer.transform = CGAffineTransformIdentity;
+
+    _headerHandleBar.alpha = (_currentState == HyperFloatingStateExpanded) ? 1.0 : 0.0;
+    _headerHandleBar.transform = CGAffineTransformIdentity;
+    [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:(_currentState == HyperFloatingStateExpanded)];
+}
+
+- (void)_hidePill {
+    if (!_isPillVisible) return;
+    _isPillVisible = NO;
+
+    [_pillContainer.layer removeAllAnimations];
+    [_headerHandleBar.layer removeAllAnimations];
+
+    _pillDismissOverlay.hidden = YES;
+    [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:(_currentState == HyperFloatingStateExpanded)];
+    CGRect handleFrame = _headerHandleBar.frame;
+    [UIView animateWithDuration:0.38
+                          delay:0.0
+         usingSpringWithDamping:0.88
+          initialSpringVelocity:0.0
+                        options:(UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        self.pillContainer.alpha = 0.0;
+        self.pillContainer.frame = handleFrame;
+        self.headerHandleBar.alpha = (self.currentState == HyperFloatingStateExpanded) ? 1.0 : 0.0;
+        self.headerHandleBar.transform = CGAffineTransformIdentity;
+    } completion:^(BOOL finished) {
+        // 仅当当前确实仍处于收起状态时才隐藏，彻底修复手快连续开关时被打断导致胶囊不可见的竞态 Bug
+        if (!self->_isPillVisible) {
+            self.pillContainer.hidden = YES;
+        }
+    }];
+}
+
+- (void)_layoutBottomChromeForFrame:(CGRect)frame expanded:(BOOL)expanded {
+    CGFloat barW = MIN(64.0, MAX(44.0, frame.size.width * 0.22));
+    self.bottomHandleBar.bounds = CGRectMake(0.0, 0.0, barW, 4.5);
+    self.bottomHandleBar.center = CGPointMake(frame.size.width * 0.5, frame.size.height - 7.0);
+    self.bottomHandleBar.alpha = expanded ? 1.0 : 0.0;
+    if (_panMode != HyperPanModeBottomBar) {
+        self.bottomHandleBar.transform = expanded ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.35, 1.0);
+    }
+
+    // 外侧左右圆弧紧贴 containerBlurView 底部圆角外缘 5pt 处
+    self.bottomLeftArcView.frame = CGRectMake(frame.origin.x - 8.0, CGRectGetMaxY(frame) - 36.0, 44.0, 44.0);
+    self.bottomRightArcView.frame = CGRectMake(CGRectGetMaxX(frame) - 36.0, CGRectGetMaxY(frame) - 36.0, 44.0, 44.0);
+    if (!expanded) {
+        self.bottomLeftArcView.alpha = 0.0;
+        self.bottomRightArcView.alpha = 0.0;
+    }
+}
+
+- (void)_cancelCornerArcsTimer {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(_autoHideCornerArcs) object:nil];
+}
+
+- (void)wakeCornerArcs {
+    if (_currentState != HyperFloatingStateExpanded) return;
+    [self _cancelCornerArcsTimer];
+
+    if (self.bottomLeftArcView.alpha < 0.99 || self.bottomRightArcView.alpha < 0.99) {
+        [UIView animateWithDuration:0.22
+                              delay:0.0
+                            options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                         animations:^{
+            self.bottomLeftArcView.alpha = 1.0;
+            self.bottomRightArcView.alpha = 1.0;
+        } completion:nil];
+    }
+
+    // 约 4 秒无接触自动渐隐隐藏，触碰底角或再次操作时立即重新亮起
+    [self performSelector:@selector(_autoHideCornerArcs) withObject:nil afterDelay:4.0];
+}
+
+- (void)_autoHideCornerArcs {
+    if (_currentState != HyperFloatingStateExpanded) return;
+    if (_panMode == HyperPanModeResizeBottomLeft || _panMode == HyperPanModeResizeBottomRight) return;
+
+    [UIView animateWithDuration:0.38
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        self.bottomLeftArcView.alpha = 0.0;
+        self.bottomRightArcView.alpha = 0.0;
+    } completion:nil];
+}
+
+#pragma mark - 挂起半透明 PP 手机壳白色轮廓（物理绑定于 windowWrapperView，永不错位残留）
+
+- (void)_cancelShellOutlineTimer {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(_autoHideShellOutline) object:nil];
+}
+
+- (void)_setShellOutlineVisible:(BOOL)visible animated:(BOOL)animated {
+    if (visible) {
+        [self _cancelShellOutlineTimer];
+    }
+    void (^block)(void) = ^{
+        self.shellOutlineView.alpha = visible ? 1.0 : 0.0;
+    };
+    if (animated) {
+        [UIView animateWithDuration:0.22
+                              delay:0.0
+                            options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                         animations:block
+                         completion:nil];
+    } else {
+        block();
+    }
+}
+
+- (void)_scheduleShellOutlineAutoHide {
+    [self _cancelShellOutlineTimer];
+    // 挂起模式后延长显示 4 秒，再平滑渐隐
+    [self performSelector:@selector(_autoHideShellOutline) withObject:nil afterDelay:4.0];
+}
+
+- (void)showShellOutlineForAutoHide {
+    self.shellOutlineView.alpha = 1.0;
+    [self _scheduleShellOutlineAutoHide];
+}
+
+/**
+ * 手动全屏打开同名 App 时的零延迟退场动画：
+ * 立刻同步切断托管（不截取实时 Scene 快照，避免阻塞 CA 渲染导致全屏启动变慢/闪屏），
+ * 动画期间改用已缓存的 App 图标缩略图做快速缩小渐隐。
+ */
+- (void)dismissWithShrinkAnimation {
+    if (_currentState == HyperFloatingStateHidden) return;
+
+    [self _cancelCornerArcsTimer];
+    [self _cancelShellOutlineTimer];
+    [self _hidePillImmediately];
+    [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:NO];
+
+    // 第一时间直接切断 FBScene 与保活断言，让全屏 App 零延迟接管画面
+    [self hostApplication:nil];
+
+    // 动画期间展示已缓存的 App 图标缩略图（零 GPU 回读开销）
+    CGRect bounds = self.containerBlurView.bounds;
+    CGFloat iconSize = MIN(64.0, MIN(bounds.size.width, bounds.size.height) * 0.45);
+    self.appIconView.frame = CGRectMake((bounds.size.width - iconSize) * 0.5,
+                                        (bounds.size.height - iconSize) * 0.5,
+                                        iconSize, iconSize);
+    self.appIconView.layer.cornerRadius = iconSize * 0.22;
+    self.appIconView.alpha = 1.0;
+    self.contentView.alpha = 0.0;
+
+    _currentState = HyperFloatingStateHidden;
+    __weak typeof(self) weakSelf = self;
+    [UIView animateWithDuration:0.22
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        weakSelf.windowWrapperView.transform = CGAffineTransformMakeScale(0.65, 0.65);
+        weakSelf.windowWrapperView.alpha = 0.0;
+        weakSelf.bottomLeftArcView.alpha = 0.0;
+        weakSelf.bottomRightArcView.alpha = 0.0;
+        weakSelf.shellOutlineView.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        weakSelf.windowWrapperView.transform = CGAffineTransformIdentity;
+        weakSelf.appIconView.alpha = 0.0;
+        [HyperFloatingWindow sharedInstance].hidden = YES;
+    }];
+}
+
+- (void)_autoHideShellOutline {
+    [UIView animateWithDuration:0.42
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        self.shellOutlineView.alpha = 0.0;
+    } completion:nil];
+}
+
+- (void)_snapToHangUpMiniIsLeft:(BOOL)isLeft keepNearestY:(BOOL)keepNearestY {
+    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+
+    // 把视觉上的 transform 折叠回真实的 frame，防止弹簧过渡跳帧
+    CGRect currentVisualFrame = self.windowWrapperView.frame;
+    self.windowWrapperView.transform = CGAffineTransformIdentity;
+    self.windowWrapperView.frame = currentVisualFrame;
+    self.windowWrapperView.alpha = 1.0;
+
+    CGRect mini = self.miniFrame;
+    mini.origin.x = isLeft ? 12.0 : (screenW - mini.size.width - 12.0);
+    if (keepNearestY) {
+        // 以窗口顶部 Y 坐标为基准对齐迷你小窗顶部，约束在安全上下边界内
+        CGFloat targetY = currentVisualFrame.origin.y;
+        mini.origin.y = MAX(54.0, MIN(targetY, screenH - mini.size.height - 45.0));
+    } else {
+        mini.origin.y = 70.0;
+    }
+    self.miniFrame = mini;
+
+    _currentState = HyperFloatingStateMini;
+    [self _cancelCornerArcsTimer];
+    [self _hidePillImmediately];
+
+    self.contentView.userInteractionEnabled = NO;
+    self.touchBlockerView.hidden = NO;
+    self.shellOutlineView.alpha = 1.0;
+
+    [UIView animateWithDuration:0.50
+                          delay:0.0
+         usingSpringWithDamping:0.88
+          initialSpringVelocity:0.4
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        self.windowWrapperView.frame = mini;
+        [self _setWindowCornerRadius:20.0];
+        self.headerHandleBar.frame = CGRectMake((mini.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
+        // 挂起迷你小窗直接隐藏顶部横条
+        self.headerHandleBar.alpha = 0.0;
+        self.bottomHandleBar.transform = CGAffineTransformMakeScale(0.35, 1.0);
+        [self _layoutBottomChromeForFrame:mini expanded:NO];
+        [self _updateTouchZonesForSize:mini.size expanded:NO];
+        [self.view layoutIfNeeded];
+        [self syncSceneFrame];
+    } completion:nil];
+
+    [self _scheduleShellOutlineAutoHide];
+}
+
+- (void)_updateAdaptiveChromeAppearance {
+    BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+
+    // 1. 顶部胶囊菜单：毛玻璃材质 + 对比描边 + 高对比图标（无论白底黑底均清晰分离）
+    _pillBlurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
+    _pillBlurView.layer.borderColor = isDark
+        ? [UIColor colorWithWhite:1.0 alpha:0.22].CGColor
+        : [UIColor colorWithWhite:0.0 alpha:0.14].CGColor;
+    _pillContainer.layer.shadowOpacity = isDark ? 0.40f : 0.20f;
+
+    UIColor *tint = isDark
+        ? [UIColor colorWithWhite:0.96 alpha:0.95]
+        : [UIColor colorWithWhite:0.12 alpha:0.95];
+
+    for (UIView *sub in _pillStackView.arrangedSubviews) {
+        if ([sub isKindOfClass:[UIButton class]]) {
+            UIButton *btn = (UIButton *)sub;
+            btn.tintColor = tint;
+            [btn setTitleColor:tint forState:UIControlStateNormal];
+        }
+    }
+
+    // 2. 顶部与底部居中横条：纯中性灰胶囊（无白边），在纯黑与纯白背景下都自然清晰
+    UIColor *handleFill = [UIColor colorWithWhite:0.52 alpha:0.80];
+    _headerHandleBar.backgroundColor = handleFill;
+    _headerHandleBar.layer.borderWidth = 0.0;
+    _bottomHandleBar.backgroundColor = handleFill;
+    _bottomHandleBar.layer.borderWidth = 0.0;
+
+    // 3. 底部左右圆弧缩放手柄：亮白色弧线 + 柔和深色阴影，浅色/深色壁纸及 App 上都清晰可见
+    CGColorRef arcColor = isDark
+        ? [UIColor colorWithWhite:0.92 alpha:0.90].CGColor
+        : [UIColor colorWithWhite:1.0 alpha:0.95].CGColor;
+    _bottomLeftArcLayer.strokeColor = arcColor;
+    _bottomRightArcLayer.strokeColor = arcColor;
+    _bottomLeftArcLayer.shadowOpacity = isDark ? 0.55f : 0.42f;
+    _bottomRightArcLayer.shadowOpacity = isDark ? 0.55f : 0.42f;
+
+    self.containerBlurView.layer.borderColor = [self adaptiveBorderColor].CGColor;
+}
+
+- (void)_updatePillAppearance {
+    [self _updateAdaptiveChromeAppearance];
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (self.traitCollection.userInterfaceStyle != previousTraitCollection.userInterfaceStyle) {
+        [self _updateAdaptiveChromeAppearance];
+    }
+}
+
+#pragma mark - 贴边单图标纯数学反推展开坐标（不缓存旧位置）
+
+/**
+ * 根据当前贴边单图标的实时位置与所在侧边，纯函数反推还原形态的展开位置：
+ * - 迷你小窗（贴边时采用中心对齐）：反推 y = dockMidY - miniH / 2，x 就近贴当前侧边；
+ * - 大窗（贴边时采用顶部对齐）：反推 y = dockY，x 就近贴当前侧边；
+ * 若小图标未移动则精准回到进入前的位置；若小图标被上下/左右移动过，则自然呈现对应的相对位移。
+ */
+- (CGRect)_computeRestoreFrameForDockRect:(CGRect)dockRect isLeft:(BOOL)isLeft targetState:(HyperFloatingState)targetState {
+    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+
+    if (targetState == HyperFloatingStateMini) {
+        CGSize miniSize = self.miniFrame.size;
+        CGFloat x = isLeft ? 12.0 : (screenW - miniSize.width - 12.0);
+        CGFloat dockMidY = CGRectGetMidY(dockRect);
+        CGFloat y = MAX(54.0, MIN(dockMidY - miniSize.height * 0.5, screenH - miniSize.height - 45.0));
+        return CGRectMake(x, y, miniSize.width, miniSize.height);
+    }
+
+    CGSize expSize = self.expandedFrame.size;
+    CGFloat x = isLeft ? 12.0 : (screenW - expSize.width - 12.0);
+    CGFloat y = MAX(54.0, MIN(dockRect.origin.y, screenH - expSize.height - 45.0));
+    return CGRectMake(x, y, expSize.width, expSize.height);
+}
+
+/**
+ * 纯数学全屏相对位置映射：根据迷你小窗在屏幕安全可移动范围内的归一化比例 (rx, ry)，
+ * 映射到大窗的全屏安全可移动范围（不缓存旧坐标，拖到哪儿就在对应全屏相对位置展开）。
+ */
+- (CGRect)_computeExpandedFrameFromMiniRect:(CGRect)miniRect {
+    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    CGSize expSize = self.expandedFrame.size;
+
+    CGFloat miniMaxX = MAX(1.0, screenW - miniRect.size.width - 24.0);
+    CGFloat miniMaxY = MAX(1.0, screenH - miniRect.size.height - 54.0 - 45.0);
+    CGFloat rx = MAX(0.0, MIN((miniRect.origin.x - 12.0) / miniMaxX, 1.0));
+    CGFloat ry = MAX(0.0, MIN((miniRect.origin.y - 54.0) / miniMaxY, 1.0));
+
+    CGFloat expMaxX = MAX(0.0, screenW - expSize.width - 24.0);
+    CGFloat expMaxY = MAX(0.0, screenH - expSize.height - 54.0 - 45.0);
+    CGFloat targetX = 12.0 + rx * expMaxX;
+    CGFloat targetY = 54.0 + ry * expMaxY;
+    return CGRectMake(targetX, targetY, expSize.width, expSize.height);
+}
+
+#pragma mark - 胶囊按钮事件
+
+- (void)_pillDockTapped:(id)sender {
+    [self _hidePillImmediately];
+    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    // 记录进入贴边前的形态为大窗，并以大窗顶部 Y 为基准
+    _stateBeforeDock = HyperFloatingStateExpanded;
+    CGRect mini = self.miniFrame;
+    mini.origin.y = MAX(54.0, MIN(self.windowWrapperView.frame.origin.y, screenH - 48.0 - 45.0));
+    self.miniFrame = mini;
+    HyperFloatingState dockState = (self.windowWrapperView.center.x < screenW * 0.5)
+        ? HyperFloatingStateDockedLeft
+        : HyperFloatingStateDockedRight;
+    [self switchToState:dockState animated:YES];
+}
+
+- (void)_pillMiniTapped:(id)sender {
+    [self _hidePillImmediately];
+    // 缩小至迷你小窗时以当前窗口顶部 Y 坐标为基准，就近靠左/靠右
+    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    BOOL isLeft = (self.windowWrapperView.center.x < screenW * 0.5);
+    [self _snapToHangUpMiniIsLeft:isLeft keepNearestY:YES];
+}
+
+- (void)_pillCloseOnlyTapped:(id)sender {
+    [self _hidePillImmediately];
+    [self switchToState:HyperFloatingStateHidden animated:YES];
+}
+
+- (void)_expandToFullscreen {
+    [self _hidePillImmediately];
+    NSString *bundleID = g_hostedBundleID;
+    HFLog(@"_expandToFullscreen: returning to fullscreen for %@", bundleID);
+
+    // 先解除托管视图与全局状态，防止重回全屏时与关闭动画竞争导致黑屏
+    [self hostApplication:nil];
+    [self switchToState:HyperFloatingStateHidden animated:YES];
+
+    if (bundleID.length > 0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.28 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIApplication *app = [UIApplication sharedApplication];
+            if ([app respondsToSelector:@selector(launchApplicationWithIdentifier:suspended:)]) {
+                [app launchApplicationWithIdentifier:bundleID suspended:NO];
+            }
+        });
+    }
+}
+
+- (void)_pillCloseTapped:(id)sender {
+    [self _expandToFullscreen];
+}
+
+#pragma mark - 点击与拖动交互
+
+- (void)handleTap:(UITapGestureRecognizer *)gesture {
+    if (_currentState == HyperFloatingStateDockedLeft || _currentState == HyperFloatingStateDockedRight) {
+        // 恢复进入贴边单图标之前的形态（大窗或迷你小窗），位置由当前图标坐标通过纯函数就近反推
+        HyperFloatingState targetState = (_stateBeforeDock == HyperFloatingStateMini)
+            ? HyperFloatingStateMini
+            : HyperFloatingStateExpanded;
+        BOOL isLeft = (_currentState == HyperFloatingStateDockedLeft);
+        CGRect restoredFrame = [self _computeRestoreFrameForDockRect:self.windowWrapperView.frame
+                                                              isLeft:isLeft
+                                                         targetState:targetState];
+        if (targetState == HyperFloatingStateMini) {
+            self.miniFrame = restoredFrame;
+        } else {
+            self.expandedFrame = restoredFrame;
+        }
+        [self switchToState:targetState animated:YES];
+        return;
+    }
+
+    if (_currentState == HyperFloatingStateMini) {
+        // 按迷你小窗当前的全屏相对比例位置直接展开回大窗（不缓存旧坐标）
+        self.expandedFrame = [self _computeExpandedFrameFromMiniRect:self.windowWrapperView.frame];
+        [self switchToState:HyperFloatingStateExpanded animated:YES];
+        return;
+    }
+
+    if (_currentState == HyperFloatingStateExpanded) {
+        CGPoint pt = [gesture locationInView:self.windowWrapperView];
+        if (_isPillVisible) {
+            if (!CGRectContainsPoint(_pillContainer.frame, pt)) {
+                [self _hidePill];
+            }
+            return;
+        }
+
+        if (pt.y >= -g_topBarOuterHeight && pt.y <= g_topBarInnerHeight) {
+            [self _showPill];
+        }
+    }
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)gesture {
+    CGPoint translation = [gesture translationInView:self.view];
+    CGPoint velocity = [gesture velocityInView:self.view];
+    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    CGFloat aspect = (screenW > 0.0) ? (screenH / screenW) : 2.16;
+
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        _panStartFrameOrigin = _windowWrapperView.frame.origin;
+        _panStartFrame = _windowWrapperView.frame;
+        _panMode = _pendingPanMode;
+        _bottomBarHapticFired = NO;
+        _hangUpArmed = NO;
+        _hangUpIsLeft = NO;
+        _resizeStartOffsetW = 0.0;
+
+        if (_panMode == HyperPanModeNone) {
+            return;
+        }
+
+        if (_currentState == HyperFloatingStateExpanded) {
+            CGFloat denom = 1.0 + aspect * aspect;
+            CGPoint ptInView = _panTouchDownInView;
+
+            if (_panMode == HyperPanModeResizeBottomLeft) {
+                [self _cancelCornerArcsTimer];
+                self.bottomLeftArcView.alpha = 1.0;
+                self.bottomRightArcView.alpha = 1.0;
+                _bottomLeftArcLayer.lineWidth = 5.5;
+                [_actionHaptic prepare];
+
+                // 记录初始落指点到锚点（右上角）的对角投影偏移，保证首帧零跳变、1:1 跟手
+                CGFloat dx0 = CGRectGetMaxX(_panStartFrame) - ptInView.x;
+                CGFloat dy0 = ptInView.y - _panStartFrame.origin.y;
+                CGFloat rawW0 = (dx0 + dy0 * aspect) / denom;
+                _resizeStartOffsetW = rawW0 - _panStartFrame.size.width;
+            } else if (_panMode == HyperPanModeResizeBottomRight) {
+                [self _cancelCornerArcsTimer];
+                self.bottomLeftArcView.alpha = 1.0;
+                self.bottomRightArcView.alpha = 1.0;
+                _bottomRightArcLayer.lineWidth = 5.5;
+                [_actionHaptic prepare];
+
+                // 记录初始落指点到锚点（左上角）的对角投影偏移
+                CGFloat dx0 = ptInView.x - _panStartFrame.origin.x;
+                CGFloat dy0 = ptInView.y - _panStartFrame.origin.y;
+                CGFloat rawW0 = (dx0 + dy0 * aspect) / denom;
+                _resizeStartOffsetW = rawW0 - _panStartFrame.size.width;
+            } else if (_panMode == HyperPanModeBottomBar) {
+                [_actionHaptic prepare];
+                [UIView animateWithDuration:0.2
+                                      delay:0.0
+                     usingSpringWithDamping:0.8
+                      initialSpringVelocity:0.0
+                                    options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                                 animations:^{
+                    self.bottomHandleBar.transform = CGAffineTransformMakeScale(1.18, 1.2);
+                } completion:nil];
+            }
+        }
+        return;
+    }
+
+    if (_panMode == HyperPanModeNone) {
+        return;
+    }
+
+    if (gesture.state == UIGestureRecognizerStateChanged) {
+        if (_panMode == HyperPanModeResizeBottomLeft || _panMode == HyperPanModeResizeBottomRight) {
+            // 1:1 真实角点跟手等比缩放（支持缩至 26% 屏宽，低于 36% 屏宽触发半透明白边挂起提示）
+            CGPoint ptInView = [gesture locationInView:self.view];
+            CGFloat denom = 1.0 + aspect * aspect;
+            CGFloat dx = (_panMode == HyperPanModeResizeBottomLeft)
+                ? (CGRectGetMaxX(_panStartFrame) - ptInView.x)
+                : (ptInView.x - _panStartFrame.origin.x);
+            CGFloat dy = ptInView.y - _panStartFrame.origin.y;
+            CGFloat rawW = (dx + dy * aspect) / denom - _resizeStartOffsetW;
+
+            CGFloat minW = screenW * 0.26;
+            CGFloat maxW = screenW * 0.92;
+            CGFloat newW = MAX(minW, MIN(rawW, maxW));
+            CGFloat newH = newW * aspect;
+
+            CGFloat newX = (_panMode == HyperPanModeResizeBottomLeft)
+                ? (CGRectGetMaxX(_panStartFrame) - newW)
+                : _panStartFrame.origin.x;
+            CGFloat newY = _panStartFrame.origin.y;
+            newX = MAX(8.0, MIN(newX, screenW - newW - 8.0));
+            newY = MAX(45.0, MIN(newY, screenH - newH - 20.0));
+
+            CGRect f = CGRectMake(newX, newY, newW, newH);
+            _windowWrapperView.frame = f;
+            _headerHandleBar.frame = CGRectMake((f.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
+            [self _layoutBottomChromeForFrame:f expanded:YES];
+            [self _updateTouchZonesForSize:f.size expanded:YES];
+            [self syncSceneFrame];
+
+            // 缩至阈值以下 -> 亮起半透明 PP 手机壳白色描边 + 轻震动；拉回超过 38% 则取消
+            if (!_hangUpArmed && newW < screenW * 0.36) {
+                _hangUpArmed = YES;
+                _hangUpIsLeft = (CGRectGetMidX(f) < screenW * 0.5);
+                [_actionHaptic impactOccurredWithIntensity:0.85];
+                [self _setShellOutlineVisible:YES animated:YES];
+            } else if (_hangUpArmed && newW > screenW * 0.38) {
+                _hangUpArmed = NO;
+                [self _setShellOutlineVisible:NO animated:YES];
+            } else if (_hangUpArmed) {
+                _hangUpIsLeft = (CGRectGetMidX(f) < screenW * 0.5);
+            }
+            return;
+        }
+
+        if (_panMode == HyperPanModeBottomBar) {
+            // 底部居中横条：
+            // - 向下拉：微放大预览全屏，过阈值震动
+            // - 向上慢拖：带阻尼轻轻上移并微微缩小（约 0.88x），拉过 55pt 且速度平缓即震动亮起白边（无需拖到顶角），松手就近贴靠左右边缘
+            self.bottomLeftArcView.alpha = 0.0;
+            self.bottomRightArcView.alpha = 0.0;
+
+            if (translation.y >= 0.0) {
+                if (_hangUpArmed) {
+                    _hangUpArmed = NO;
+                    [self _setShellOutlineVisible:NO animated:YES];
+                }
+                CGFloat progress = MIN(translation.y / 120.0, 1.0);
+                CGFloat scale = 1.0 + progress * 0.08;
+                CGFloat shiftY = MIN(translation.y * 0.22, 22.0);
+                _windowWrapperView.transform = CGAffineTransformConcat(
+                    CGAffineTransformMakeScale(scale, scale),
+                    CGAffineTransformMakeTranslation(0.0, shiftY)
+                );
+                _windowWrapperView.alpha = 1.0;
+                _bottomHandleBar.transform = CGAffineTransformMakeScale(1.18 + progress * 0.25, 1.2);
+
+                if (translation.y >= 48.0 && !_bottomBarHapticFired) {
+                    [_actionHaptic impactOccurredWithIntensity:0.9];
+                    _bottomBarHapticFired = YES;
+                } else if (translation.y < 36.0) {
+                    _bottomBarHapticFired = NO;
+                }
+            } else {
+                CGFloat upDist = -translation.y;
+                CGFloat progress = MIN(upDist / 120.0, 1.0);
+                // 还原小米慢拖手感：窗口轻微缩小至约 0.88x，横向位移按 progress 连续平滑过渡，彻底消除越过 y=0 时的左右瞬移
+                CGFloat scale = 1.0 - progress * 0.12;
+                CGFloat shiftX = translation.x * 0.30 * progress;
+                CGFloat shiftY = -MIN(upDist * 0.45, 72.0);
+
+                _windowWrapperView.transform = CGAffineTransformConcat(
+                    CGAffineTransformMakeScale(scale, scale),
+                    CGAffineTransformMakeTranslation(shiftX, shiftY)
+                );
+                _windowWrapperView.alpha = 1.0;
+                _bottomHandleBar.transform = CGAffineTransformMakeScale(MAX(0.80, 1.18 - progress * 0.30), 1.1);
+
+                // 慢拖过 55pt 且垂直速度平缓（< 320）-> 未松手即亮起白边并震动，准备就近挂起
+                if (!_hangUpArmed && upDist >= 55.0 && fabs(velocity.y) < 320.0) {
+                    _hangUpArmed = YES;
+                    _hangUpIsLeft = (CGRectGetMidX(_windowWrapperView.frame) < screenW * 0.5);
+                    [_actionHaptic impactOccurredWithIntensity:0.85];
+                    [self _setShellOutlineVisible:YES animated:YES];
+                } else if (_hangUpArmed && upDist < 40.0) {
+                    _hangUpArmed = NO;
+                    [self _setShellOutlineVisible:NO animated:YES];
+                } else if (_hangUpArmed) {
+                    _hangUpIsLeft = (CGRectGetMidX(_windowWrapperView.frame) < screenW * 0.5);
+                }
+            }
+            return;
+        }
+
+        CGFloat factor = (_currentState == HyperFloatingStateExpanded) ? 0.85 : 1.0;
+        CGRect f = _windowWrapperView.frame;
+        CGFloat rawX = _panStartFrameOrigin.x + translation.x * factor;
+        CGFloat rawY = _panStartFrameOrigin.y + translation.y * factor;
+
+        if (_currentState == HyperFloatingStateExpanded) {
+            // 大窗拖过屏幕左右边界时增加阻尼，需要刻意用力推/甩才触发贴边
+            CGFloat minX = 12.0;
+            CGFloat maxX = screenW - f.size.width - 12.0;
+            if (rawX < minX) {
+                rawX = minX + (rawX - minX) * 0.45;
+            } else if (rawX > maxX) {
+                rawX = maxX + (rawX - maxX) * 0.45;
+            }
+        } else if (_currentState == HyperFloatingStateMini) {
+            // 迷你小窗左右边缘同样增加 0.45 阻力（与大窗一致），顶部保留 0.22 重阻力防误删
+            CGFloat minX = 12.0;
+            CGFloat maxX = screenW - f.size.width - 12.0;
+            if (rawX < minX) {
+                rawX = minX + (rawX - minX) * 0.45;
+            } else if (rawX > maxX) {
+                rawX = maxX + (rawX - maxX) * 0.45;
+            }
+            if (rawY < 54.0) {
+                rawY = 54.0 + (rawY - 54.0) * 0.22;
+            }
+        }
+
+        f.origin.x = rawX;
+        f.origin.y = rawY;
+        _windowWrapperView.frame = f;
+        if (_currentState == HyperFloatingStateExpanded) {
+            [self _layoutBottomChromeForFrame:f expanded:YES];
+        }
+        return;
+    }
+
+    if (gesture.state != UIGestureRecognizerStateEnded && gesture.state != UIGestureRecognizerStateCancelled) {
+        return;
+    }
+
+    // 处理底部左右角等比缩放松手（若已进入挂起阈值则就近吸附挂起并延长显示白边 4 秒）
+    if (_panMode == HyperPanModeResizeBottomLeft || _panMode == HyperPanModeResizeBottomRight) {
+        _bottomLeftArcLayer.lineWidth = 4.0;
+        _bottomRightArcLayer.lineWidth = 4.0;
+        _panMode = HyperPanModeMove;
+
+        if (_hangUpArmed) {
+            BOOL snapLeft = _hangUpIsLeft;
+            _hangUpArmed = NO;
+            [self _snapToHangUpMiniIsLeft:snapLeft keepNearestY:YES];
+            return;
+        }
+
+        [self _setShellOutlineVisible:NO animated:YES];
+        CGRect finalFrame = _windowWrapperView.frame;
+        CGFloat minStableW = screenW * 0.38;
+        if (finalFrame.size.width < minStableW) {
+            finalFrame.size.width = minStableW;
+            finalFrame.size.height = minStableW * aspect;
+        }
+        finalFrame.origin.x = MAX(10.0, MIN(finalFrame.origin.x, screenW - finalFrame.size.width - 10.0));
+        finalFrame.origin.y = MAX(45.0, MIN(finalFrame.origin.y, screenH - finalFrame.size.height - 30.0));
+        self.expandedFrame = finalFrame;
+
+        [UIView animateWithDuration:0.3
+                              delay:0.0
+             usingSpringWithDamping:0.9
+              initialSpringVelocity:0.0
+                            options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                         animations:^{
+            self.windowWrapperView.frame = finalFrame;
+            self.headerHandleBar.frame = CGRectMake((finalFrame.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
+            [self _layoutBottomChromeForFrame:finalFrame expanded:YES];
+            [self _updateTouchZonesForSize:finalFrame.size expanded:YES];
+            [self syncSceneFrame];
+        } completion:nil];
+        [self wakeCornerArcs];
+        return;
+    }
+
+    // 处理底部居中横条松手（下拉全屏 / 向上快速甩关闭 / 向上慢拖就近挂起 / 未达阈值回弹）
+    if (_panMode == HyperPanModeBottomBar) {
+        _panMode = HyperPanModeMove;
+        BOOL armedHangUp = _hangUpArmed;
+        BOOL snapLeft = _hangUpIsLeft;
+        _hangUpArmed = NO;
+
+        if (translation.y >= 48.0 || velocity.y > 500.0) {
+            [self _setShellOutlineVisible:NO animated:NO];
+            _windowWrapperView.transform = CGAffineTransformIdentity;
+            _windowWrapperView.alpha = 1.0;
+            _bottomHandleBar.transform = CGAffineTransformIdentity;
+            [self _expandToFullscreen];
+            return;
+        }
+        // 向上快速甩出 -> 回退 Pre8 正上方带惯性飞出关闭，同时保留震动反馈
+        if (velocity.y < -650.0) {
+            [_actionHaptic impactOccurredWithIntensity:0.95];
+            [self _setShellOutlineVisible:NO animated:NO];
+            CGRect visualFrame = self.windowWrapperView.frame;
+            self.windowWrapperView.transform = CGAffineTransformIdentity;
+            self.windowWrapperView.frame = visualFrame;
+
+            CGPoint startCenter = self.windowWrapperView.center;
+            CGFloat flyDist = MAX(320.0, MIN(fabs(velocity.y) * 0.28, 560.0));
+            CGPoint endCenter = CGPointMake(startCenter.x, startCenter.y - flyDist);
+
+            __weak typeof(self) weakSelf = self;
+            [UIView animateWithDuration:0.26
+                                  delay:0.0
+                                options:UIViewAnimationOptionCurveEaseOut
+                             animations:^{
+                weakSelf.windowWrapperView.center = endCenter;
+                weakSelf.windowWrapperView.transform = CGAffineTransformMakeScale(0.58, 0.58);
+                weakSelf.windowWrapperView.alpha = 0.0;
+                weakSelf.bottomHandleBar.transform = CGAffineTransformMakeScale(0.35, 1.0);
+            } completion:^(BOOL finished) {
+                [weakSelf switchToState:HyperFloatingStateHidden animated:NO];
+                weakSelf.windowWrapperView.transform = CGAffineTransformIdentity;
+            }];
+            return;
+        }
+        // 慢拖挂起 -> 弹性变成迷你小窗并就近贴靠左右边缘（保持就近 Y 高度），白边保留 4 秒
+        if (armedHangUp) {
+            [self _snapToHangUpMiniIsLeft:snapLeft keepNearestY:YES];
+            return;
+        }
+        // 未达阈值，平滑回弹
+        [self _setShellOutlineVisible:NO animated:YES];
+        [UIView animateWithDuration:0.38
+                              delay:0.0
+             usingSpringWithDamping:0.82
+              initialSpringVelocity:0.0
+                            options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                         animations:^{
+            self.windowWrapperView.transform = CGAffineTransformIdentity;
+            self.windowWrapperView.alpha = 1.0;
+            self.bottomHandleBar.transform = CGAffineTransformIdentity;
+            [self _layoutBottomChromeForFrame:self.windowWrapperView.frame expanded:YES];
+        } completion:nil];
+        [self wakeCornerArcs];
+        return;
+    }
+
+    CGRect curFrame = _windowWrapperView.frame;
+    CGFloat curX = curFrame.origin.x;
+    CGFloat curY = curFrame.origin.y;
+    CGFloat curW = curFrame.size.width;
+    CGFloat curH = curFrame.size.height;
+
+    HyperFloatingState nextState = _currentState;
+    CGRect targetFrame = curFrame;
+
+    // 已移除顶部拖动/拖至屏幕上方自动关闭逻辑（关闭仅通过顶部胶囊「关闭」或底部横条快速上甩触发）
+    CGFloat projectedX = curX + velocity.x * 0.15;
+    CGFloat projectedY = curY + velocity.y * 0.15;
+
+    if (_currentState == HyperFloatingStateExpanded) {
+        // 大窗变单图标贴边：必须同时满足
+        // 1) 窗口已拖到屏幕左/右边缘（< 18pt）；
+        // 2) 仍保留足够横向剩余冲力（|velocity.x| > 680）；
+        // 3) 明确是横向甩而非向上拖（|vx| > |vy| * 1.4）。
+        // 否则平滑平移回屏幕内安全位置，杜绝向上拖时误触贴边
+        BOOL isHorizontalFlick = (fabs(velocity.x) > fabs(velocity.y) * 1.4);
+        if (curX < 18.0 && velocity.x < -680.0 && isHorizontalFlick) {
+            _stateBeforeDock = HyperFloatingStateExpanded;
+            CGFloat dockY = MAX(54.0, MIN(curY, screenH - 52.0 - 45.0));
+            CGRect mini = self.miniFrame;
+            mini.origin.y = MAX(54.0, MIN(dockY, screenH - mini.size.height - 45.0));
+            self.miniFrame = mini;
+            nextState = HyperFloatingStateDockedLeft;
+            targetFrame = CGRectMake(-26.0, dockY, 52.0, 52.0);
+        } else if (curX > screenW - curW - 18.0 && velocity.x > 680.0 && isHorizontalFlick) {
+            _stateBeforeDock = HyperFloatingStateExpanded;
+            CGFloat dockY = MAX(54.0, MIN(curY, screenH - 52.0 - 45.0));
+            CGRect mini = self.miniFrame;
+            mini.origin.y = MAX(54.0, MIN(dockY, screenH - mini.size.height - 45.0));
+            self.miniFrame = mini;
+            nextState = HyperFloatingStateDockedRight;
+            targetFrame = CGRectMake(screenW - 26.0, dockY, 52.0, 52.0);
+        } else {
+            CGFloat clampedX = MAX(12.0, MIN(projectedX, screenW - curW - 12.0));
+            CGFloat clampedY = MAX(54.0, MIN(projectedY, screenH - curH - 45.0));
+            targetFrame = CGRectMake(clampedX, clampedY, curW, curH);
+            self.expandedFrame = targetFrame;
+        }
+    } else {
+        // 迷你小窗向上甩关闭（敏感度极低）：必须已真正触顶（curY <= 58pt），
+        // 且触顶瞬间仍有极高正上冲力（velocity.y < -2800，|vy| > |vx| * 1.8）才飞出关闭；否则乖乖停在顶边
+        if (_currentState == HyperFloatingStateMini &&
+            curY <= 58.0 &&
+            velocity.y < -2800.0 &&
+            fabs(velocity.y) > fabs(velocity.x) * 1.8) {
+            [_actionHaptic impactOccurredWithIntensity:0.9];
+            [self _setShellOutlineVisible:NO animated:NO];
+            CGPoint startCenter = self.windowWrapperView.center;
+            CGPoint endCenter = CGPointMake(startCenter.x + velocity.x * 0.08,
+                                            -curH * 0.55);
+            __weak typeof(self) weakSelf = self;
+            [UIView animateWithDuration:0.26
+                                  delay:0.0
+                                options:UIViewAnimationOptionCurveEaseOut
+                             animations:^{
+                weakSelf.windowWrapperView.center = endCenter;
+                weakSelf.windowWrapperView.transform = CGAffineTransformMakeScale(0.35, 0.35);
+                weakSelf.windowWrapperView.alpha = 0.0;
+            } completion:^(BOOL finished) {
+                [weakSelf switchToState:HyperFloatingStateHidden animated:NO];
+                weakSelf.windowWrapperView.transform = CGAffineTransformIdentity;
+            }];
+            return;
+        }
+
+        // 迷你小窗贴边成单图标：与普通大窗完全一致——去掉“拖出边缘一部分就缩”，
+        // 必须已到边缘（< 18pt）、仍具足够横向甩力（|velocity.x| > 680）且横向为主（|vx| > |vy| * 1.4）才变单图标；
+        // 已在贴边态的图标允许平滑左右换边或上下调整
+        BOOL isHorizontalFlick = (fabs(velocity.x) > fabs(velocity.y) * 1.4);
+        BOOL shouldDockLeft = (_currentState == HyperFloatingStateMini)
+            ? (curX < 18.0 && velocity.x < -680.0 && isHorizontalFlick)
+            : (projectedX < 15.0);
+        BOOL shouldDockRight = (_currentState == HyperFloatingStateMini)
+            ? (curX > screenW - curW - 18.0 && velocity.x > 680.0 && isHorizontalFlick)
+            : (projectedX > screenW - curW - 15.0);
+
+        if (shouldDockLeft) {
+            if (_currentState == HyperFloatingStateMini) {
+                _stateBeforeDock = HyperFloatingStateMini;
+            }
+            CGFloat dockSize = (_stateBeforeDock == HyperFloatingStateExpanded) ? 52.0 : 48.0;
+            CGFloat dockY = (_currentState == HyperFloatingStateMini)
+                ? MAX(54.0, MIN(projectedY + curH * 0.5 - dockSize * 0.5, screenH - dockSize - 45.0))
+                : MAX(54.0, MIN(projectedY, screenH - dockSize - 45.0));
+            nextState = HyperFloatingStateDockedLeft;
+            targetFrame = CGRectMake(-dockSize * 0.5, dockY, dockSize, dockSize);
+        } else if (shouldDockRight) {
+            if (_currentState == HyperFloatingStateMini) {
+                _stateBeforeDock = HyperFloatingStateMini;
+            }
+            CGFloat dockSize = (_stateBeforeDock == HyperFloatingStateExpanded) ? 52.0 : 48.0;
+            CGFloat dockY = (_currentState == HyperFloatingStateMini)
+                ? MAX(54.0, MIN(projectedY + curH * 0.5 - dockSize * 0.5, screenH - dockSize - 45.0))
+                : MAX(54.0, MIN(projectedY, screenH - dockSize - 45.0));
+            nextState = HyperFloatingStateDockedRight;
+            targetFrame = CGRectMake(screenW - dockSize * 0.5, dockY, dockSize, dockSize);
+        } else {
+            CGRect mini = self.miniFrame;
+            CGFloat clampedX = MAX(12.0, MIN(projectedX, screenW - mini.size.width - 12.0));
+            CGFloat clampedY = MAX(54.0, MIN(projectedY, screenH - mini.size.height - 45.0));
+            targetFrame = CGRectMake(clampedX, clampedY, mini.size.width, mini.size.height);
+            self.miniFrame = targetFrame;
+            nextState = HyperFloatingStateMini;
+        }
+    }
+
+    // 计算初始弹簧速度，使跟手释放动画更自然
+    CGFloat dx = targetFrame.origin.x - _windowWrapperView.frame.origin.x;
+    CGFloat dy = targetFrame.origin.y - _windowWrapperView.frame.origin.y;
+    CGFloat dist = sqrt(dx * dx + dy * dy);
+    CGFloat initVel = 0.0;
+    if (dist > 0.0) {
+        CGFloat speed = sqrt(velocity.x * velocity.x + velocity.y * velocity.y);
+        initVel = speed / dist;
+    }
+    initVel = MAX(0.2, MIN(initVel, 1.5));
+
+    _currentState = nextState;
+
+    [UIView animateWithDuration:0.55
+                          delay:0.0
+         usingSpringWithDamping:0.95
+          initialSpringVelocity:initVel
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        if (self->_isPillVisible) {
+            [self _hidePillImmediately];
+        }
+        self.windowWrapperView.transform = CGAffineTransformIdentity;
+        self.windowWrapperView.frame = targetFrame;
+        self.headerHandleBar.frame = CGRectMake((targetFrame.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
+        [self _layoutBottomChromeForFrame:targetFrame expanded:(nextState == HyperFloatingStateExpanded)];
+
+        BOOL isDocked = (nextState == HyperFloatingStateDockedLeft || nextState == HyperFloatingStateDockedRight);
+        if (isDocked) {
+            [self _setWindowCornerRadius:14.0];
+            self.shellOutlineView.alpha = 0.0;
+            self.headerHandleBar.alpha = 0.0;
+            self.appIconView.alpha = 1.0;
+            self.contentView.alpha = 0.0;
+            [self _updateTouchZonesForSize:targetFrame.size expanded:NO];
+
+            CGFloat iconSize = MIN(targetFrame.size.width, targetFrame.size.height) - 4.0;
+            CGFloat iconX = (targetFrame.size.width - iconSize) * 0.5;
+            CGFloat iconY = (targetFrame.size.height - iconSize) * 0.5;
+            self.appIconView.frame = CGRectMake(iconX, iconY, iconSize, iconSize);
+            self.appIconView.layer.cornerRadius = iconSize * 0.22;
+
+            self.containerBlurView.layer.borderWidth = 1.0 / [UIScreen mainScreen].scale;
+            self.containerBlurView.layer.borderColor = [self adaptiveBorderColor].CGColor;
+        } else {
+            [self _setWindowCornerRadius:(nextState == HyperFloatingStateMini) ? 20.0 : 28.0];
+            if (nextState != HyperFloatingStateMini) {
+                self.shellOutlineView.alpha = 0.0;
+            }
+            // 仅大窗态显示顶部横条，迷你挂起小窗直接隐藏
+            self.headerHandleBar.alpha = (nextState == HyperFloatingStateExpanded) ? 1.0 : 0.0;
+            self.appIconView.alpha = 0.0;
+            self.contentView.alpha = 1.0;
+            self.appIconView.frame = CGRectMake(0.0, 0.0, 48.0, 48.0);
+            self.appIconView.layer.cornerRadius = 8.0;
+
+            self.containerBlurView.layer.borderWidth = 0.5;
+            self.containerBlurView.layer.borderColor = [self adaptiveBorderColor].CGColor;
+
+            [self _updateTouchZonesForSize:targetFrame.size expanded:(nextState == HyperFloatingStateExpanded)];
+        }
+
+        [self.view layoutIfNeeded];
+        [self syncSceneFrame];
+    } completion:nil];
+
+    BOOL isExp = (nextState == HyperFloatingStateExpanded);
+    self.contentView.userInteractionEnabled = isExp;
+    self.touchBlockerView.hidden = isExp;
+}
+
+@end
