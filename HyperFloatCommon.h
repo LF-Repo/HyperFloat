@@ -125,6 +125,11 @@ extern CFTimeInterval g_floatingShowTimestamp; // 小窗最近一次拉起的时
 - (BOOL)launchApplicationWithIdentifier:(NSString *)identifier suspended:(BOOL)suspended;
 @end
 
+@interface NSObject (HyperFloatLockPrivate)
+- (BOOL)isUILocked;
+- (BOOL)isPresented;
+@end
+
 @interface UIScreen (HyperFloatPrivate)
 - (id)displayConfiguration;
 @end

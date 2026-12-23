@@ -57,11 +57,19 @@
 // 挂起触发时的外圈半透明白边轮廓（类半透明 PP 手机壳质感，挂起后延长显示 4 秒渐隐）
 @property (nonatomic, strong) UIView *shellOutlineView;
 
+// 标记本次是否由“底部上滑”进入迷你小窗（首次点开放大时使用固定 0.70 屏宽比例）
+@property (nonatomic, assign) BOOL useFixedExpandScaleFromBottomGesture;
+
+// 锁屏自动隐藏标记（息屏/锁屏隐藏，解锁后自动恢复显示并刷新 Scene）
+@property (nonatomic, assign) BOOL hiddenForLockScreen;
+
 - (void)hostApplication:(id)app;
 - (void)switchToState:(HyperFloatingState)state animated:(BOOL)animated;
 - (void)syncSceneFrame;
 - (void)wakeCornerArcs;
 - (void)showShellOutlineForAutoHide;
 - (void)dismissWithShrinkAnimation;
+- (void)hideForLockScreen;
+- (void)restoreAfterUnlock;
 
 @end

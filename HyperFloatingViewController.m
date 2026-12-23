@@ -223,8 +223,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     CGFloat miniH = miniW * aspect;
     self.miniFrame = CGRectMake(screenW - miniW - 12.0, 70.0, miniW, miniH);
 
-    // 大窗初始尺寸：屏幕宽度 82%，居中显示
-    CGFloat expW = screenW * 0.82;
+    // 大窗初始尺寸：屏幕宽度 70%（对照小米实测截图比例），居中显示
+    CGFloat expW = screenW * 0.70;
     CGFloat expH = expW * aspect;
     self.expandedFrame = CGRectMake((screenW - expW) * 0.5, (screenH - expH) * 0.5, expW, expH);
 
@@ -781,8 +781,14 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     self.isPresenterFallback = isPresenter;
     [self syncSceneFrame];
 
-    // 启动遮罩图标平滑淡出，显现真实画面
-    if (self.appIconView.alpha > 0.01) {
+    // 贴边单图标态下绝不淡出 appIconView 或显示 contentView，彻底修复 KVO 刷新图层导致贴边图标消失变回 App 画面的 Bug
+    BOOL isDocked = (_currentState == HyperFloatingStateDockedLeft || _currentState == HyperFloatingStateDockedRight);
+    if (isDocked) {
+        self.appIconView.alpha = 1.0;
+        self.contentView.alpha = 0.0;
+        [_containerBlurView.contentView bringSubviewToFront:_appIconView];
+    } else if (self.appIconView.alpha > 0.01) {
+        // 仅在非贴边态下淡出启动图标遮罩，显现真实画面
         [UIView animateWithDuration:0.18 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
             self.appIconView.alpha = 0.0;
             self.contentView.alpha = 1.0;
@@ -1245,6 +1251,20 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     [self _hidePillImmediately];
 
+    // 收缩进入贴边单图标前，先无动画将 appIconView 置于当前窗口正中心，避免从左上角 (0,0) 滑入
+    BOOL enteringDock = (state == HyperFloatingStateDockedLeft || state == HyperFloatingStateDockedRight);
+    if (enteringDock && self.appIconView.alpha < 0.05) {
+        [UIView performWithoutAnimation:^{
+            CGSize curSz = self.containerBlurView.bounds.size;
+            CGFloat startIconSize = MIN(targetFrame.size.width, targetFrame.size.height) - 4.0;
+            self.appIconView.frame = CGRectMake((curSz.width - startIconSize) * 0.5,
+                                                (curSz.height - startIconSize) * 0.5,
+                                                startIconSize, startIconSize);
+            self.appIconView.layer.cornerRadius = startIconSize * 0.22;
+            self.appIconView.alpha = 0.0;
+        }];
+    }
+
     void (^animations)(void) = ^{
         self.windowWrapperView.transform = CGAffineTransformIdentity;
         self.windowWrapperView.frame = targetFrame;
@@ -1274,8 +1294,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             self.containerBlurView.layer.borderWidth = (state == HyperFloatingStateMini) ? 0.0 : (1.0 / scale);
             self.containerBlurView.layer.borderColor = [self adaptiveBorderColor].CGColor;
         } else {
-            self.appIconView.frame = CGRectMake(0.0, 0.0, 48.0, 48.0);
-            self.appIconView.layer.cornerRadius = 8.0;
+            // 从贴边单图标放大展开时，保持图标始终位于目标窗口正中心淡出（不往左上角跑）
+            self.appIconView.frame = CGRectMake((targetFrame.size.width - 48.0) * 0.5,
+                                                (targetFrame.size.height - 48.0) * 0.5,
+                                                48.0, 48.0);
+            self.appIconView.layer.cornerRadius = 48.0 * 0.22;
             self.appIconView.alpha = 0.0;
 
             self.containerBlurView.layer.borderWidth = 0.5;
@@ -1573,6 +1596,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     self.contentView.alpha = 0.0;
 
     _currentState = HyperFloatingStateHidden;
+    self.hiddenForLockScreen = NO;
     __weak typeof(self) weakSelf = self;
     [UIView animateWithDuration:0.22
                           delay:0.0
@@ -1588,6 +1612,119 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         weakSelf.appIconView.alpha = 0.0;
         [HyperFloatingWindow sharedInstance].hidden = YES;
     }];
+}
+
+#pragma mark - 锁屏隐藏与解锁自动唤醒刷新
+
+- (void)hideForLockScreen {
+    if (_currentState == HyperFloatingStateHidden) return;
+    self.hiddenForLockScreen = YES;
+    [self _hidePillImmediately];
+    [HyperFloatingWindow sharedInstance].hidden = YES;
+}
+
+- (void)_refreshHostedSceneAfterUnlock {
+    if (_currentState == HyperFloatingStateHidden || self.hiddenForLockScreen) return;
+    NSString *bundleID = g_hostedBundleID;
+    if (bundleID.length == 0) return;
+
+    // 1. 重新申请 RunningBoard 保活断言并 SIGCONT 唤醒可能被息屏挂起的进程
+    if (self.hostedPid > 0) {
+        if (g_wakeAssertion) {
+            @try { [g_wakeAssertion invalidate]; } @catch (__unused NSException *e) {}
+            g_wakeAssertion = nil;
+        }
+        @try {
+            Class targetCls = NSClassFromString(@"RBSTarget");
+            Class assertCls = NSClassFromString(@"RBSAssertion");
+            Class attrCls   = NSClassFromString(@"RBSLegacyAttribute");
+            if (targetCls && assertCls && attrCls) {
+                id target = [targetCls targetWithPid:self.hostedPid];
+                id attr = [attrCls attributeWithReason:10004 flags:0x1f];
+                if (target && attr) {
+                    RBSAssertion *assertion = [[assertCls alloc] initWithExplanation:@"HyperCC_ForceWakeApp"
+                                                                              target:target
+                                                                          attributes:@[attr]];
+                    g_wakeAssertion = assertion;
+                    NSError *err = nil;
+                    [assertion acquireWithError:&err];
+                }
+            }
+        } @catch (__unused NSException *e) {}
+        kill(self.hostedPid, SIGCONT);
+    }
+
+    // 2. 检查当前 FBScene 是否仍有效，若失效则重新查找自然 Scene
+    FBScene *scene = self.hostedFBScene;
+    if (!scene || ([scene respondsToSelector:@selector(isValid)] && ![scene isValid])) {
+        scene = [self findExistingSceneForBundleID:bundleID application:nil];
+        if (scene) {
+            self.hostedFBScene = scene;
+            self.sceneID = scene.identifier;
+        }
+    }
+    if (!scene) return;
+
+    // 3. 强制将 FBScene 推回前台活跃状态并重新拉取最新的 LayerHostView
+    [self ensureSceneActive:scene];
+    UIView *freshHost = [self fetchHostViewFromScene:scene];
+    if (freshHost && freshHost.subviews.count > 0) {
+        [self injectHostView:freshHost isPresenter:NO];
+    } else {
+        [self syncSceneFrame];
+    }
+}
+
+- (void)restoreAfterUnlock {
+    if (!self.hiddenForLockScreen || _currentState == HyperFloatingStateHidden) return;
+    self.hiddenForLockScreen = NO;
+
+    HyperFloatingWindow *win = [HyperFloatingWindow sharedInstance];
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]] && scene.activationState == UISceneActivationStateForegroundActive) {
+            win.windowScene = (UIWindowScene *)scene;
+            break;
+        }
+    }
+
+    // 先唤醒并刷新 FBScene；缓冲 0.25s 期间保持窗口完全隐藏（屏幕绝不留小点），再从零透明度柔和弹大
+    [self _refreshHostedSceneAfterUnlock];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.hiddenForLockScreen || strongSelf.currentState == HyperFloatingStateHidden) {
+            return;
+        }
+        HyperFloatingWindow *w = [HyperFloatingWindow sharedInstance];
+        strongSelf.windowWrapperView.alpha = 0.0;
+        strongSelf.windowWrapperView.transform = CGAffineTransformMakeScale(0.18, 0.18);
+        strongSelf.bottomLeftArcView.alpha = 0.0;
+        strongSelf.bottomRightArcView.alpha = 0.0;
+
+        w.hidden = NO;
+        w.alpha = 1.0;
+
+        BOOL isExpanded = (strongSelf.currentState == HyperFloatingStateExpanded);
+        [UIView animateWithDuration:0.42
+                              delay:0.0
+             usingSpringWithDamping:0.82
+              initialSpringVelocity:0.2
+                            options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                         animations:^{
+            strongSelf.windowWrapperView.alpha = 1.0;
+            strongSelf.windowWrapperView.transform = CGAffineTransformIdentity;
+        } completion:^(BOOL finished) {
+            if (isExpanded && !strongSelf.hiddenForLockScreen && strongSelf.currentState == HyperFloatingStateExpanded) {
+                [strongSelf wakeCornerArcs];
+            }
+        }];
+    });
+
+    // 解锁过渡约 0.45s 后再做一次轻量兜底刷新，确保刚唤醒的 App 图层完全恢复渲染
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf _refreshHostedSceneAfterUnlock];
+    });
 }
 
 - (void)_autoHideShellOutline {
@@ -1823,6 +1960,18 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 
     if (_currentState == HyperFloatingStateMini) {
+        // 若本次是由“底部上滑”进入迷你小窗，首次点击放大固定使用 0.70 屏宽比例（不沿用上次缩放记录）
+        if (self.useFixedExpandScaleFromBottomGesture) {
+            self.useFixedExpandScaleFromBottomGesture = NO;
+            CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+            CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+            CGFloat aspect = (screenW > 0.0) ? (screenH / screenW) : 2.16;
+            CGFloat fixedW = screenW * 0.70;
+            CGFloat fixedH = fixedW * aspect;
+            CGRect exp = self.expandedFrame;
+            exp.size = CGSizeMake(fixedW, fixedH);
+            self.expandedFrame = exp;
+        }
         // 按迷你小窗当前的全屏相对比例位置直接展开回大窗（不缓存旧坐标）
         self.expandedFrame = [self _computeExpandedFrameFromMiniRect:self.windowWrapperView.frame];
         [self switchToState:HyperFloatingStateExpanded animated:YES];
@@ -2039,7 +2188,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                 rawX = maxX + (rawX - maxX) * 0.45;
             }
             if (rawY < 54.0) {
-                rawY = 54.0 + (rawY - 54.0) * 0.22;
+                rawY = 54.0 + (rawY - 54.0) * 0.32;
             }
         }
 
@@ -2203,12 +2352,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             self.expandedFrame = targetFrame;
         }
     } else {
-        // 迷你小窗向上甩关闭（敏感度极低）：必须已真正触顶（curY <= 58pt），
-        // 且触顶瞬间仍有极高正上冲力（velocity.y < -2800，|vy| > |vx| * 1.8）才飞出关闭；否则乖乖停在顶边
+        // 迷你小窗向上甩关闭（力度调松至原版 0.5 倍）：触顶（curY <= 68pt）
+        // 且触顶瞬间仍有足够正上冲力（velocity.y < -1400，|vy| > |vx| * 1.5）即飞出关闭；否则停在顶边
         if (_currentState == HyperFloatingStateMini &&
-            curY <= 58.0 &&
-            velocity.y < -2800.0 &&
-            fabs(velocity.y) > fabs(velocity.x) * 1.8) {
+            curY <= 68.0 &&
+            velocity.y < -1400.0 &&
+            fabs(velocity.y) > fabs(velocity.x) * 1.5) {
             [_actionHaptic impactOccurredWithIntensity:0.9];
             [self _setShellOutlineVisible:NO animated:NO];
             CGPoint startCenter = self.windowWrapperView.center;
@@ -2281,6 +2430,20 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
     initVel = MAX(0.2, MIN(initVel, 1.5));
 
+    BOOL isEnteringDock = (nextState == HyperFloatingStateDockedLeft || nextState == HyperFloatingStateDockedRight) &&
+                          (_currentState != HyperFloatingStateDockedLeft && _currentState != HyperFloatingStateDockedRight);
+    if (isEnteringDock && self.appIconView.alpha < 0.05) {
+        [UIView performWithoutAnimation:^{
+            CGSize curSz = self.containerBlurView.bounds.size;
+            CGFloat startIconSize = MIN(targetFrame.size.width, targetFrame.size.height) - 4.0;
+            self.appIconView.frame = CGRectMake((curSz.width - startIconSize) * 0.5,
+                                                (curSz.height - startIconSize) * 0.5,
+                                                startIconSize, startIconSize);
+            self.appIconView.layer.cornerRadius = startIconSize * 0.22;
+            self.appIconView.alpha = 0.0;
+        }];
+    }
+
     _currentState = nextState;
 
     [UIView animateWithDuration:0.55
@@ -2323,8 +2486,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             self.headerHandleBar.alpha = (nextState == HyperFloatingStateExpanded) ? 1.0 : 0.0;
             self.appIconView.alpha = 0.0;
             self.contentView.alpha = 1.0;
-            self.appIconView.frame = CGRectMake(0.0, 0.0, 48.0, 48.0);
-            self.appIconView.layer.cornerRadius = 8.0;
+            self.appIconView.frame = CGRectMake((targetFrame.size.width - 48.0) * 0.5,
+                                                (targetFrame.size.height - 48.0) * 0.5,
+                                                48.0, 48.0);
+            self.appIconView.layer.cornerRadius = 48.0 * 0.22;
 
             self.containerBlurView.layer.borderWidth = 0.5;
             self.containerBlurView.layer.borderColor = [self adaptiveBorderColor].CGColor;

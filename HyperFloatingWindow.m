@@ -116,6 +116,8 @@
     vc.windowWrapperView.alpha = 0.0;
 
     [vc hostApplication:app];
+    // 仅从底部上滑进入迷你小窗时标记：首次点击放大使用固定 0.70 屏宽比例（小米截图实测比例）
+    vc.useFixedExpandScaleFromBottomGesture = YES;
     [vc switchToState:HyperFloatingStateMini animated:YES];
     // 底部上滑进入迷你小窗时同步亮起半透明 PP 壳白边，延长显示 4 秒后渐隐
     [vc showShellOutlineForAutoHide];

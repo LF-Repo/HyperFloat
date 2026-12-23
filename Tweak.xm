@@ -199,6 +199,82 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
 
 %end
 
+// 1.6 锁屏自动隐藏悬浮窗；面容解锁上拉过程中不抢跑，等 CoverSheet 锁屏界面彻底消失后再优雅动画恢复显示
+static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
+    void (^run)(void) = ^{
+        HyperFloatingWindow *win = [HyperFloatingWindow sharedInstance];
+        HyperFloatingViewController *vc = (HyperFloatingViewController *)win.rootViewController;
+        if (!vc || !vc.hiddenForLockScreen || vc.currentState == HyperFloatingStateHidden) return;
+
+        // 确认锁屏 CoverSheet 已彻底退出且设备已解锁
+        Class lockMgrCls = NSClassFromString(@"SBLockScreenManager");
+        id lockMgr = (lockMgrCls && [lockMgrCls respondsToSelector:@selector(sharedInstance)]) ? [lockMgrCls sharedInstance] : nil;
+        if (lockMgr && [lockMgr respondsToSelector:@selector(isUILocked)] && [lockMgr isUILocked]) {
+            return;
+        }
+        Class csMgrCls = NSClassFromString(@"SBCoverSheetPresentationManager");
+        id csMgr = (csMgrCls && [csMgrCls respondsToSelector:@selector(sharedInstance)]) ? [csMgrCls sharedInstance] : nil;
+        if (csMgr && [csMgr respondsToSelector:@selector(isPresented)] && [csMgr isPresented]) {
+            return;
+        }
+
+        HFLog(@"CoverSheet completely dismissed -> restoring floating window with spring animation");
+        [vc restoreAfterUnlock];
+    };
+    if ([NSThread isMainThread]) {
+        run();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), run);
+    }
+}
+
+%hook SBLockScreenManager
+
+- (void)_setUILocked:(BOOL)locked {
+    %orig;
+    if (locked) {
+        void (^hideBlock)(void) = ^{
+            HyperFloatingWindow *win = [HyperFloatingWindow sharedInstance];
+            HyperFloatingViewController *vc = (HyperFloatingViewController *)win.rootViewController;
+            if (vc && !win.isHidden && vc.currentState != HyperFloatingStateHidden) {
+                HFLog(@"Device locked -> hiding floating window");
+                [vc hideForLockScreen];
+            }
+        };
+        if ([NSThread isMainThread]) {
+            hideBlock();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), hideBlock);
+        }
+    } else {
+        // 面容解锁时 CoverSheet 通常还在屏幕上，此处仅在 CoverSheet 已不在时才恢复；否则交由下方 CoverSheet 退出回调触发
+        HFTryRestoreAfterUnlockIfCoverSheetDismissed();
+    }
+}
+
+%end
+
+%hook SBCoverSheetPresentationManager
+
+- (void)_notifyDelegateDidDismiss {
+    %orig;
+    HFTryRestoreAfterUnlockIfCoverSheetDismissed();
+}
+
+- (void)setCoverSheetPresented:(BOOL)presented animated:(BOOL)animated options:(unsigned long long)options withCompletion:(void (^)(void))completion {
+    if (!presented) {
+        void (^wrapped)(void) = ^{
+            if (completion) completion();
+            HFTryRestoreAfterUnlockIfCoverSheetDismissed();
+        };
+        %orig(presented, animated, options, wrapped);
+    } else {
+        %orig;
+    }
+}
+
+%end
+
 // 2. 场景与进程保活：精确匹配当前小窗托管的 App，避免影响其他 App 或锁屏/通知中心
 %hook SBApplication
 
