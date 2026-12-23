@@ -8,6 +8,28 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>输入法设置（实时生效）</string>
+			<key>footerText</key>
+			<string>默认关闭：小窗打字时使用全屏大尺寸输入法。开启后，输入法将随小窗比例缩放并在小窗内部显示。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.lf.hyperfloat</string>
+			<key>key</key>
+			<string>keyboardInWindowEnabled</string>
+			<key>label</key>
+			<string>输入法在小窗内显示</string>
+			<key>PostNotification</key>
+			<string>com.lf.hyperfloat/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>触控热区调节（实时生效）</string>
 			<key>footerText</key>
 			<string>开启「显示触控红框」后，任意真实小窗（或点击下方拉起的空白测试小窗）上都会直接显示 1:1 真实可触控红框，拖动滑块实时变化，调好后关闭红框即可。</string>

@@ -19,6 +19,7 @@
 @property (nonatomic, copy) NSString *sceneID;
 @property (nonatomic, assign) pid_t hostedPid;
 @property (nonatomic, strong) UIView *hostedView;
+@property (nonatomic, strong) UIView *fullscreenKeyboardContainer;
 @property (nonatomic, assign) NSInteger retryCount;
 @property (nonatomic, assign) NSInteger presenterRetryCount;
 @property (nonatomic, strong) _UIScenePresenter *scenePresenter;

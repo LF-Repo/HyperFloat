@@ -96,6 +96,21 @@
 
 @end
 
+// ============================================================================
+// 全屏输入法宿主容器（1:1 全屏尺寸渲染键盘图层，UIKit hitTest 透传，
+// 实际键盘按键触摸由 BackBoardd 通过 CALayerHost 直接路由至输入法进程，不阻塞上方小窗与底层 App）
+// ============================================================================
+@interface HFFullscreenKeyboardContainerView : UIView
+@end
+
+@implementation HFFullscreenKeyboardContainerView
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    return nil;
+}
+
+@end
+
 typedef NS_ENUM(NSInteger, HyperPanMode) {
     HyperPanModeNone = -1,
     HyperPanModeMove = 0,
@@ -133,6 +148,33 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
 - (void)_prefsDidReload {
     [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:(_currentState == HyperFloatingStateExpanded)];
+    if (self.hostedFBScene && self.hostedView && !self.isPresenterFallback) {
+        NSArray<UIView *> *kbdViews = nil;
+        UIView *newHostView = [self fetchHostViewFromScene:self.hostedFBScene keyboardHostViews:&kbdViews];
+        if (newHostView && newHostView.subviews.count > 0) {
+            [self injectHostView:newHostView keyboardHostViews:kbdViews isPresenter:NO];
+        }
+    } else {
+        [self _updateFullscreenKeyboardVisibility];
+    }
+}
+
+- (void)_clearFullscreenKeyboardViews {
+    for (UIView *sub in self.fullscreenKeyboardContainer.subviews) {
+        [sub removeFromSuperview];
+    }
+    self.fullscreenKeyboardContainer.hidden = YES;
+}
+
+- (void)_updateFullscreenKeyboardVisibility {
+    BOOL shouldShow = (!g_keyboardInWindowEnabled &&
+                       _currentState == HyperFloatingStateExpanded &&
+                       self.fullscreenKeyboardContainer.subviews.count > 0);
+    self.fullscreenKeyboardContainer.hidden = !shouldShow;
+    if (shouldShow) {
+        self.fullscreenKeyboardContainer.frame = self.view.bounds;
+        [self.view bringSubviewToFront:self.fullscreenKeyboardContainer];
+    }
 }
 
 - (UIView *)_makeRealTouchZoneView {
@@ -340,6 +382,14 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _bottomRightArcLayer.path = rightArcPath.CGPath;
     [_bottomRightArcView.layer addSublayer:_bottomRightArcLayer];
     [self.view addSubview:_bottomRightArcView];
+
+    // 全屏大尺寸输入法宿主容器（默认关闭「输入法在小窗内显示」时，以 1:1 全屏尺寸置顶承载键盘图层）
+    _fullscreenKeyboardContainer = [[HFFullscreenKeyboardContainerView alloc] initWithFrame:self.view.bounds];
+    _fullscreenKeyboardContainer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _fullscreenKeyboardContainer.backgroundColor = [UIColor clearColor];
+    _fullscreenKeyboardContainer.clipsToBounds = NO;
+    _fullscreenKeyboardContainer.hidden = YES;
+    [self.view addSubview:_fullscreenKeyboardContainer];
 
     _actionHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
 
@@ -555,9 +605,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         }
         // 当 Scene 的 layers 发生变化（例如输入法键盘弹出/收起、外部图层变化）时重新拉取 LayerHostView
         if (self.hostedFBScene && self.hostedView && !self.isPresenterFallback) {
-            UIView *newHostView = [self fetchHostViewFromScene:self.hostedFBScene];
+            NSArray<UIView *> *kbdViews = nil;
+            UIView *newHostView = [self fetchHostViewFromScene:self.hostedFBScene keyboardHostViews:&kbdViews];
             if (newHostView && newHostView.subviews.count > 0) {
-                [self injectHostView:newHostView isPresenter:NO];
+                [self injectHostView:newHostView keyboardHostViews:kbdViews isPresenter:NO];
             }
         }
     }
@@ -602,12 +653,20 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
 /**
  * 从自然 FBScene 提取所有渲染图层并构建托管视图：
- * - 键盘图层（isKeyboardLayer == YES）：使用 _UIKeyboardLayerHostView(initWithKeyboardLayer:owningScene:)，
- *   使键盘严格跟随小窗边界缩放与显示；
+ * - 键盘图层（isKeyboardLayer / isKeyboardProxyLayer / Keyboard externalSceneID）：
+ *   - 开启「输入法在小窗内显示」时，放入小窗 container 内随小窗等比缩放显示；
+ *   - 关闭（默认）时，分离至 outKeyboardViews，由全屏 1:1 容器承载大尺寸系统输入法；
  * - 外部 Scene 图层（externalSceneID != nil）：使用 _UIExternalSceneLayerHostView(initWithSceneLayer:parentScene:)；
  * - 普通上下文图层：使用 _UIContextLayerHostView(initWithSceneLayer:)。
  */
 - (UIView *)fetchHostViewFromScene:(FBScene *)scene {
+    return [self fetchHostViewFromScene:scene keyboardHostViews:nil];
+}
+
+- (UIView *)fetchHostViewFromScene:(FBScene *)scene keyboardHostViews:(NSArray<UIView *> **)outKeyboardViews {
+    if (outKeyboardViews) {
+        *outKeyboardViews = nil;
+    }
     if (!scene) return nil;
 
     id layerManager = nil;
@@ -654,6 +713,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     container.clipsToBounds = YES;
     container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
+    NSMutableArray<UIView *> *kbdViews = [NSMutableArray array];
+    CGRect screenBounds = [UIScreen mainScreen].bounds;
+
     Class contextHostCls  = NSClassFromString(@"_UIContextLayerHostView");
     Class keyboardHostCls = NSClassFromString(@"_UIKeyboardLayerHostView");
     Class externalHostCls = NSClassFromString(@"_UIExternalSceneLayerHostView");
@@ -672,6 +734,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             UIView *layerHost = nil;
             BOOL isKbd = ([layer respondsToSelector:@selector(isKeyboardLayer)] &&
                           ((BOOL (*)(id, SEL))objc_msgSend)(layer, @selector(isKeyboardLayer)));
+            BOOL isKbdProxy = ([layer respondsToSelector:@selector(isKeyboardProxyLayer)] &&
+                               ((BOOL (*)(id, SEL))objc_msgSend)(layer, @selector(isKeyboardProxyLayer)));
+            BOOL isKbdExternal = ([externalSceneID isKindOfClass:[NSString class]] &&
+                                  ([(NSString *)externalSceneID rangeOfString:@"Keyboard" options:NSCaseInsensitiveSearch].location != NSNotFound));
+            BOOL isAnyKeyboardLayer = (isKbd || isKbdProxy || isKbdExternal);
 
             if (isKbd && keyboardHostCls && [keyboardHostCls instancesRespondToSelector:initKeyboardSel]) {
                 layerHost = ((id (*)(id, SEL, id, id))objc_msgSend)([keyboardHostCls alloc], initKeyboardSel, layer, scene);
@@ -682,15 +749,28 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             }
 
             if (layerHost) {
-                layerHost.frame = container.bounds;
-                layerHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-                layerHost.clipsToBounds = YES;
-                [container addSubview:layerHost];
+                if (isAnyKeyboardLayer && !g_keyboardInWindowEnabled) {
+                    layerHost.frame = screenBounds;
+                    layerHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                    layerHost.clipsToBounds = NO;
+                    [kbdViews addObject:layerHost];
+                } else {
+                    layerHost.frame = container.bounds;
+                    layerHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                    layerHost.clipsToBounds = YES;
+                    [container addSubview:layerHost];
+                }
             }
         } @catch (NSException *e) {
             HFLog(@"fetchHostViewFromScene layer error: %@", e);
         }
     }
+
+    if (outKeyboardViews) {
+        *outKeyboardViews = kbdViews;
+    }
+    HFLog(@"fetchHostViewFromScene: contentLayers=%lu, fullscreenKeyboardLayers=%lu (inWindow=%d)",
+          (unsigned long)container.subviews.count, (unsigned long)kbdViews.count, g_keyboardInWindowEnabled);
 
     return (container.subviews.count > 0) ? container : nil;
 }
@@ -746,9 +826,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self.hostedFBScene != scene) return;
-        UIView *hostView = [self fetchHostViewFromScene:scene];
+        NSArray<UIView *> *kbdViews = nil;
+        UIView *hostView = [self fetchHostViewFromScene:scene keyboardHostViews:&kbdViews];
         if (hostView && hostView.subviews.count > 0) {
-            [self injectHostView:hostView isPresenter:NO];
+            [self injectHostView:hostView keyboardHostViews:kbdViews isPresenter:NO];
         } else {
             [self retryFetchHostView:scene maxAttempts:maxAttempts delay:0.15];
         }
@@ -756,6 +837,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 }
 
 - (void)injectHostView:(UIView *)hostView isPresenter:(BOOL)isPresenter {
+    [self injectHostView:hostView keyboardHostViews:nil isPresenter:isPresenter];
+}
+
+- (void)injectHostView:(UIView *)hostView keyboardHostViews:(NSArray<UIView *> *)keyboardViews isPresenter:(BOOL)isPresenter {
     if (!hostView) return;
 
     [self stopObservingLayerManager];
@@ -763,6 +848,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     for (UIView *sub in self.contentView.subviews) {
         [sub removeFromSuperview];
     }
+    [self _clearFullscreenKeyboardViews];
 
     if (self.scenePresenter && !isPresenter) {
         [self.scenePresenter deactivate];
@@ -777,9 +863,19 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self.contentView addSubview:hostView];
     [self.contentView sendSubviewToBack:hostView];
 
+    if (!isPresenter && !g_keyboardInWindowEnabled && keyboardViews.count > 0) {
+        self.fullscreenKeyboardContainer.frame = self.view.bounds;
+        for (UIView *kbdView in keyboardViews) {
+            kbdView.frame = self.fullscreenKeyboardContainer.bounds;
+            kbdView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [self.fullscreenKeyboardContainer addSubview:kbdView];
+        }
+    }
+
     self.hostedView = hostView;
     self.isPresenterFallback = isPresenter;
     [self syncSceneFrame];
+    [self _updateFullscreenKeyboardVisibility];
 
     // 贴边单图标态下绝不淡出 appIconView 或显示 contentView，彻底修复 KVO 刷新图层导致贴边图标消失变回 App 画面的 Bug
     BOOL isDocked = (_currentState == HyperFloatingStateDockedLeft || _currentState == HyperFloatingStateDockedRight);
@@ -1025,6 +1121,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
 - (void)hostApplication:(id)app {
     [self stopObservingLayerManager];
+    [self _clearFullscreenKeyboardViews];
 
     if (self.hostedView) {
         [self.hostedView removeFromSuperview];
@@ -1180,6 +1277,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         [self.hostedView setNeedsDisplay];
         [self.hostedView.layer setNeedsDisplay];
     }
+
+    if (self.fullscreenKeyboardContainer && !self.fullscreenKeyboardContainer.hidden) {
+        self.fullscreenKeyboardContainer.frame = self.view.bounds;
+    }
 }
 
 - (void)_performActionsForUIScene:(id)uiScene withUpdatedFBSScene:(id)fbsScene settingsDiff:(id)diff fromSettings:(id)oldSettings transitionContext:(id)ctx lifecycleActionType:(unsigned int)type {
@@ -1204,6 +1305,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [_containerBlurView.contentView bringSubviewToFront:_pillContainer];
     [self.view bringSubviewToFront:_bottomLeftArcView];
     [self.view bringSubviewToFront:_bottomRightArcView];
+    [self _updateFullscreenKeyboardVisibility];
 
     BOOL isExpanded = (state == HyperFloatingStateExpanded);
     self.contentView.userInteractionEnabled = isExpanded;
@@ -1667,11 +1769,13 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     // 3. 强制将 FBScene 推回前台活跃状态并重新拉取最新的 LayerHostView
     [self ensureSceneActive:scene];
-    UIView *freshHost = [self fetchHostViewFromScene:scene];
+    NSArray<UIView *> *kbdViews = nil;
+    UIView *freshHost = [self fetchHostViewFromScene:scene keyboardHostViews:&kbdViews];
     if (freshHost && freshHost.subviews.count > 0) {
-        [self injectHostView:freshHost isPresenter:NO];
+        [self injectHostView:freshHost keyboardHostViews:kbdViews isPresenter:NO];
     } else {
         [self syncSceneFrame];
+        [self _updateFullscreenKeyboardVisibility];
     }
 }
 
@@ -1758,6 +1862,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     self.miniFrame = mini;
 
     _currentState = HyperFloatingStateMini;
+    [self _updateFullscreenKeyboardVisibility];
     [self _cancelCornerArcsTimer];
     [self _hidePillImmediately];
 
@@ -2445,6 +2550,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 
     _currentState = nextState;
+    [self _updateFullscreenKeyboardVisibility];
 
     [UIView animateWithDuration:0.55
                           delay:0.0

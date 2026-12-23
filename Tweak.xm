@@ -7,6 +7,7 @@
 // ============================================================================
 BOOL g_debugLogEnabled = NO;
 BOOL g_showTouchZoneOverlay = NO;
+BOOL g_keyboardInWindowEnabled = NO;
 CGFloat g_topBarInnerHeight = 24.0;
 CGFloat g_topBarOuterHeight = 14.0;
 CGFloat g_cornerInnerSize = 36.0;

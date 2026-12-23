@@ -13,6 +13,7 @@
 // ============================================================================
 extern BOOL g_debugLogEnabled;
 extern BOOL g_showTouchZoneOverlay;
+extern BOOL g_keyboardInWindowEnabled;
 extern CGFloat g_topBarInnerHeight;
 extern CGFloat g_topBarOuterHeight;
 extern CGFloat g_cornerInnerSize;
@@ -45,9 +46,10 @@ static inline CGFloat HFPrefFloat(NSDictionary *prefs, NSString *key, CGFloat de
 
 static inline void HFReloadPreferences(void) {
     NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:HFPreferencesPath()];
-    g_debugLogEnabled      = [prefs[@"debugLogEnabled"] boolValue];
-    g_showTouchZoneOverlay = [prefs[@"showTouchZoneOverlay"] boolValue];
-    g_topBarInnerHeight    = HFPrefFloat(prefs, @"topBarInnerHeight",    24.0,  0.0, 48.0);
+    g_debugLogEnabled         = [prefs[@"debugLogEnabled"] boolValue];
+    g_showTouchZoneOverlay    = [prefs[@"showTouchZoneOverlay"] boolValue];
+    g_keyboardInWindowEnabled = [prefs[@"keyboardInWindowEnabled"] boolValue];
+    g_topBarInnerHeight       = HFPrefFloat(prefs, @"topBarInnerHeight",    24.0,  0.0, 48.0);
     g_topBarOuterHeight    = HFPrefFloat(prefs, @"topBarOuterHeight",    14.0,  0.0, 40.0);
     g_cornerInnerSize      = HFPrefFloat(prefs, @"cornerInnerSize",      16.0,  0.0, 48.0);
     g_cornerOuterSize      = HFPrefFloat(prefs, @"cornerOuterSize",      24.0,  0.0, 44.0);
