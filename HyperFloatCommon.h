@@ -162,6 +162,7 @@ extern CFTimeInterval g_floatingShowTimestamp; // 小窗最近一次拉起的时
 @property (nonatomic, assign) BOOL foreground;
 @property (nonatomic, assign) BOOL backgrounded;
 @property (nonatomic, assign) BOOL suspended;
+@property (nonatomic, assign) BOOL occluded;
 @property (nonatomic, assign) NSUInteger deactivationReasons;
 - (void)setDisplayConfiguration:(id)config;
 - (void)setCornerRadiusConfiguration:(id)config;
@@ -277,6 +278,17 @@ extern CFTimeInterval g_floatingShowTimestamp; // 小窗最近一次拉起的时
 
 @interface RBSProcessPredicate : NSObject
 + (instancetype)predicateMatchingIdentity:(id)identity;
++ (instancetype)predicateMatchingExtensionPoint:(NSString *)extensionPoint;
+@end
+
+@interface RBSProcessStateDescriptor : NSObject
++ (instancetype)descriptor;
+@end
+
+@interface RBSProcessState : NSObject
++ (NSArray *)statesForPredicate:(id)predicate withDescriptor:(id)descriptor error:(NSError **)error;
+- (id)process;
+- (unsigned char)taskState;
 @end
 
 @interface RBSProcessHandle : NSObject
@@ -291,6 +303,10 @@ extern CFTimeInterval g_floatingShowTimestamp; // 小窗最近一次拉起的时
 
 @interface RBSLegacyAttribute : NSObject
 + (instancetype)attributeWithReason:(NSUInteger)reason flags:(NSUInteger)flags;
+@end
+
+@interface RBSDomainAttribute : NSObject
++ (instancetype)attributeWithDomain:(NSString *)domain name:(NSString *)name;
 @end
 
 @interface RBSAssertion : NSObject

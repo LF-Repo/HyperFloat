@@ -406,6 +406,9 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
         if ([settings respondsToSelector:@selector(setForeground:)]) {
             [settings setForeground:YES];
         }
+        if ([settings respondsToSelector:@selector(setOccluded:)]) {
+            [settings setOccluded:NO];
+        }
         if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) {
             [settings setDeactivationReasons:0];
         }
@@ -423,6 +426,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
             if ([settings respondsToSelector:@selector(setBackgrounded:)]) settings.backgrounded = NO;
             if ([settings respondsToSelector:@selector(setSuspended:)]) settings.suspended = NO;
             if ([settings respondsToSelector:@selector(setForeground:)]) settings.foreground = YES;
+            if ([settings respondsToSelector:@selector(setOccluded:)]) settings.occluded = NO;
             if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) settings.deactivationReasons = 0;
         });
         return;

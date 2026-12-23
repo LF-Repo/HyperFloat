@@ -143,6 +143,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self _cancelCornerArcsTimer];
     [self _cancelShellOutlineTimer];
+    [self _invalidateForegroundAssertions];
+    [self _invalidateKeyboardExtensionAssertions];
     [self stopObservingLayerManager];
 }
 
@@ -150,9 +152,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:(_currentState == HyperFloatingStateExpanded)];
     if (self.hostedFBScene && self.hostedView && !self.isPresenterFallback) {
         NSArray<UIView *> *kbdViews = nil;
-        UIView *newHostView = [self fetchHostViewFromScene:self.hostedFBScene keyboardHostViews:&kbdViews];
+        BOOL hasKbd = NO;
+        UIView *newHostView = [self fetchHostViewFromScene:self.hostedFBScene keyboardHostViews:&kbdViews hasKeyboardLayer:&hasKbd];
         if (newHostView && newHostView.subviews.count > 0) {
-            [self injectHostView:newHostView keyboardHostViews:kbdViews isPresenter:NO];
+            [self injectHostView:newHostView keyboardHostViews:kbdViews hasKeyboardLayer:hasKbd isPresenter:NO];
         }
     } else {
         [self _updateFullscreenKeyboardVisibility];
@@ -174,6 +177,196 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     if (shouldShow) {
         self.fullscreenKeyboardContainer.frame = self.view.bounds;
         [self.view bringSubviewToFront:self.fullscreenKeyboardContainer];
+    }
+}
+
+#pragma mark - RunningBoard 前台可见性与焦点断言（恢复小窗内官方及第三方输入法触感震动）
+
+- (void)_invalidateAssertionList:(NSArray *)assertions {
+    for (id assertion in assertions) {
+        @try {
+            [assertion invalidate];
+        } @catch (__unused NSException *e) {}
+    }
+}
+
+- (void)_invalidateForegroundAssertions {
+    if (self.foregroundAssertions.count == 0) return;
+    [self _invalidateAssertionList:self.foregroundAssertions];
+    [self.foregroundAssertions removeAllObjects];
+    HFLog(@"Invalidated foreground/visibility RBSAssertions");
+}
+
+- (void)_invalidateKeyboardExtensionAssertions {
+    if (self.keyboardExtensionAssertions.count == 0) return;
+    for (NSArray *list in self.keyboardExtensionAssertions.allValues) {
+        [self _invalidateAssertionList:list];
+    }
+    [self.keyboardExtensionAssertions removeAllObjects];
+    HFLog(@"Invalidated keyboard extension RBSAssertions");
+}
+
+- (NSMutableArray *)_acquireForegroundAssertionsForPid:(pid_t)pid explanationPrefix:(NSString *)prefix {
+    Class targetCls = NSClassFromString(@"RBSTarget");
+    Class assertCls = NSClassFromString(@"RBSAssertion");
+    Class domainAttrCls = NSClassFromString(@"RBSDomainAttribute");
+    if (!targetCls || !assertCls || !domainAttrCls) return nil;
+    if (![domainAttrCls respondsToSelector:@selector(attributeWithDomain:name:)]) return nil;
+
+    NSMutableArray *acquired = [NSMutableArray array];
+    BOOL (^tryOne)(NSString *, NSString *) = ^BOOL(NSString *attrName, NSString *suffix) {
+        @try {
+            id target = [targetCls targetWithPid:pid];
+            id attr = [domainAttrCls attributeWithDomain:@"com.apple.frontboard" name:attrName];
+            if (!target || !attr) return NO;
+
+            NSString *exp = [NSString stringWithFormat:@"%@_%@", prefix, suffix];
+            RBSAssertion *assertion = [[assertCls alloc] initWithExplanation:exp target:target attributes:@[attr]];
+            NSError *err = nil;
+            BOOL ok = [assertion acquireWithError:&err];
+            if (ok && !err) {
+                [acquired addObject:assertion];
+                HFLog(@"Acquired %@ com.apple.frontboard:%@ for pid=%d", prefix, attrName, pid);
+                return YES;
+            }
+            HFLog(@"Failed %@ com.apple.frontboard:%@ for pid=%d -> %@", prefix, attrName, pid, err);
+            @try { [assertion invalidate]; } @catch (__unused NSException *e) {}
+            return NO;
+        } @catch (NSException *e) {
+            HFLog(@"Exception %@ com.apple.frontboard:%@ for pid=%d -> %@", prefix, attrName, pid, e);
+            return NO;
+        }
+    };
+
+    // 1. 声明 Visibility，使 runningboardd / mediaserverd 识别该进程处于可见态
+    tryOne(@"Visibility", @"Visibility");
+    // 2. 按优先级赋予前台焦点角色（UserInteractiveFocal），供 CoreHaptics / HapticServer 放行触感反馈
+    for (NSString *attrName in @[@"Workspace-ForegroundFocal", @"Workspace-Foreground", @"Bootstrap-Foreground"]) {
+        if (tryOne(attrName, @"Focal")) {
+            break;
+        }
+    }
+    return acquired;
+}
+
+- (void)_updateForegroundAssertionsForExpanded:(BOOL)expanded {
+    if (!expanded || self.hostedPid <= 0 || self.hiddenForLockScreen) {
+        [self _invalidateForegroundAssertions];
+        [self _invalidateKeyboardExtensionAssertions];
+        return;
+    }
+    if (self.foregroundAssertions.count == 0) {
+        self.foregroundAssertions = [self _acquireForegroundAssertionsForPid:self.hostedPid explanationPrefix:@"HyperFloat_App"];
+    }
+    if (self.hasActiveKeyboardLayer) {
+        [self _updateKeyboardExtensionAssertionsForActive:YES allowRetry:NO];
+    }
+}
+
+- (NSArray<NSNumber *> *)_activeKeyboardExtensionPids {
+    NSMutableOrderedSet<NSNumber *> *pids = [NSMutableOrderedSet orderedSet];
+    @try {
+        Class predCls = NSClassFromString(@"RBSProcessPredicate");
+        id pred = nil;
+        if (predCls && [predCls respondsToSelector:@selector(predicateMatchingExtensionPoint:)]) {
+            pred = [predCls predicateMatchingExtensionPoint:@"com.apple.keyboard-service"];
+        }
+        if (!pred) {
+            Class extPredCls = NSClassFromString(@"RBSProcessExtensionPointPredicate");
+            if (extPredCls && [extPredCls instancesRespondToSelector:@selector(initWithIdentifier:)]) {
+                pred = ((id (*)(id, SEL, id))objc_msgSend)([extPredCls alloc], @selector(initWithIdentifier:), @"com.apple.keyboard-service");
+            }
+        }
+        if (!pred) return @[];
+
+        NSArray *states = nil;
+        Class stateCls = NSClassFromString(@"RBSProcessState");
+        Class descCls = NSClassFromString(@"RBSProcessStateDescriptor");
+        id desc = (descCls && [descCls respondsToSelector:@selector(descriptor)]) ? [descCls descriptor] : nil;
+
+        if (stateCls && [stateCls respondsToSelector:@selector(statesForPredicate:withDescriptor:error:)]) {
+            NSError *err = nil;
+            states = [stateCls statesForPredicate:pred withDescriptor:desc error:&err];
+            if (err) {
+                HFLog(@"RBSProcessState statesForPredicate error: %@", err);
+            }
+        }
+        if (!states) {
+            Class connCls = NSClassFromString(@"RBSConnection");
+            id conn = (connCls && [connCls respondsToSelector:@selector(sharedInstance)]) ? [connCls sharedInstance] : nil;
+            if (conn && [conn respondsToSelector:@selector(statesForPredicate:withDescriptor:error:)]) {
+                NSError *err = nil;
+                states = ((id (*)(id, SEL, id, id, NSError **))objc_msgSend)(conn, @selector(statesForPredicate:withDescriptor:error:), pred, desc, &err);
+            }
+        }
+
+        for (RBSProcessState *st in states) {
+            id handle = [st respondsToSelector:@selector(process)] ? [st process] : nil;
+            pid_t p = (handle && [handle respondsToSelector:@selector(pid)]) ? [handle pid] : 0;
+            unsigned char ts = [st respondsToSelector:@selector(taskState)] ? [st taskState] : 0;
+            // taskState: 1=Unknown/None, 2=Running, 3=Suspended, 4=RunningScheduled
+            if (p > 0 && p != self.hostedPid && ts != 1) {
+                [pids addObject:@(p)];
+            }
+        }
+
+        if (pids.count == 0) {
+            Class handleCls = NSClassFromString(@"RBSProcessHandle");
+            if (handleCls && [handleCls respondsToSelector:@selector(handleForPredicate:error:)]) {
+                NSError *err = nil;
+                RBSProcessHandle *h = [handleCls handleForPredicate:pred error:&err];
+                pid_t p = h ? [h pid] : 0;
+                if (p > 0 && p != self.hostedPid) {
+                    [pids addObject:@(p)];
+                }
+            }
+        }
+    } @catch (NSException *e) {
+        HFLog(@"_activeKeyboardExtensionPids exception: %@", e);
+    }
+    return pids.array;
+}
+
+- (void)_updateKeyboardExtensionAssertionsForActive:(BOOL)active allowRetry:(BOOL)allowRetry {
+    if (!active || _currentState != HyperFloatingStateExpanded || self.hiddenForLockScreen || self.hostedPid <= 0) {
+        [self _invalidateKeyboardExtensionAssertions];
+        return;
+    }
+
+    NSArray<NSNumber *> *kbdPids = [self _activeKeyboardExtensionPids];
+    HFLog(@"Active keyboard-service extension PIDs: %@", kbdPids);
+
+    if (kbdPids.count == 0) {
+        if (allowRetry) {
+            __weak typeof(self) weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf && strongSelf.hasActiveKeyboardLayer && strongSelf.currentState == HyperFloatingStateExpanded) {
+                    [strongSelf _updateKeyboardExtensionAssertionsForActive:YES allowRetry:NO];
+                }
+            });
+        }
+        return;
+    }
+
+    if (!self.keyboardExtensionAssertions) {
+        self.keyboardExtensionAssertions = [NSMutableDictionary dictionary];
+    }
+
+    NSSet<NSNumber *> *activeSet = [NSSet setWithArray:kbdPids];
+    for (NSNumber *oldPid in [self.keyboardExtensionAssertions.allKeys copy]) {
+        if (![activeSet containsObject:oldPid]) {
+            [self _invalidateAssertionList:self.keyboardExtensionAssertions[oldPid]];
+            [self.keyboardExtensionAssertions removeObjectForKey:oldPid];
+        }
+    }
+
+    for (NSNumber *pidNum in kbdPids) {
+        if (self.keyboardExtensionAssertions[pidNum].count > 0) continue;
+        NSMutableArray *list = [self _acquireForegroundAssertionsForPid:pidNum.intValue explanationPrefix:@"HyperFloat_KbdExt"];
+        if (list.count > 0) {
+            self.keyboardExtensionAssertions[pidNum] = list;
+        }
     }
 }
 
@@ -606,9 +799,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         // 当 Scene 的 layers 发生变化（例如输入法键盘弹出/收起、外部图层变化）时重新拉取 LayerHostView
         if (self.hostedFBScene && self.hostedView && !self.isPresenterFallback) {
             NSArray<UIView *> *kbdViews = nil;
-            UIView *newHostView = [self fetchHostViewFromScene:self.hostedFBScene keyboardHostViews:&kbdViews];
+            BOOL hasKbd = NO;
+            UIView *newHostView = [self fetchHostViewFromScene:self.hostedFBScene keyboardHostViews:&kbdViews hasKeyboardLayer:&hasKbd];
             if (newHostView && newHostView.subviews.count > 0) {
-                [self injectHostView:newHostView keyboardHostViews:kbdViews isPresenter:NO];
+                [self injectHostView:newHostView keyboardHostViews:kbdViews hasKeyboardLayer:hasKbd isPresenter:NO];
             }
         }
     }
@@ -624,6 +818,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                 if ([settings respondsToSelector:@selector(setForeground:)]) {
                     settings.foreground = YES;
                 }
+                if ([settings respondsToSelector:@selector(setOccluded:)]) {
+                    settings.occluded = NO;
+                }
                 if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) {
                     settings.deactivationReasons = 0;
                 }
@@ -636,14 +833,16 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             }];
         }
 
-        id uiScene = [scene valueForKey:@"_scene"];
-        Class uiSceneClass = NSClassFromString(@"UIScene");
-        if (uiSceneClass && [uiScene isKindOfClass:uiSceneClass]) {
-            if ([uiScene respondsToSelector:@selector(_prepareForResume)]) {
-                [uiScene _prepareForResume];
-            }
-            if ([uiScene respondsToSelector:@selector(_readySceneForConnection)]) {
-                [uiScene _readySceneForConnection];
+        if ([scene respondsToSelector:@selector(_scene)]) {
+            id uiScene = ((id (*)(id, SEL))objc_msgSend)(scene, @selector(_scene));
+            Class uiSceneClass = NSClassFromString(@"UIScene");
+            if (uiSceneClass && [uiScene isKindOfClass:uiSceneClass]) {
+                if ([uiScene respondsToSelector:@selector(_prepareForResume)]) {
+                    [uiScene _prepareForResume];
+                }
+                if ([uiScene respondsToSelector:@selector(_readySceneForConnection)]) {
+                    [uiScene _readySceneForConnection];
+                }
             }
         }
     } @catch (NSException *e) {
@@ -659,13 +858,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
  * - 外部 Scene 图层（externalSceneID != nil）：使用 _UIExternalSceneLayerHostView(initWithSceneLayer:parentScene:)；
  * - 普通上下文图层：使用 _UIContextLayerHostView(initWithSceneLayer:)。
  */
-- (UIView *)fetchHostViewFromScene:(FBScene *)scene {
-    return [self fetchHostViewFromScene:scene keyboardHostViews:nil];
-}
-
-- (UIView *)fetchHostViewFromScene:(FBScene *)scene keyboardHostViews:(NSArray<UIView *> **)outKeyboardViews {
+- (UIView *)fetchHostViewFromScene:(FBScene *)scene keyboardHostViews:(NSArray<UIView *> **)outKeyboardViews hasKeyboardLayer:(BOOL *)outHasKeyboardLayer {
     if (outKeyboardViews) {
         *outKeyboardViews = nil;
+    }
+    if (outHasKeyboardLayer) {
+        *outHasKeyboardLayer = NO;
     }
     if (!scene) return nil;
 
@@ -714,6 +912,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
     NSMutableArray<UIView *> *kbdViews = [NSMutableArray array];
+    BOOL foundAnyKeyboardLayer = NO;
     CGRect screenBounds = [UIScreen mainScreen].bounds;
 
     Class contextHostCls  = NSClassFromString(@"_UIContextLayerHostView");
@@ -739,6 +938,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             BOOL isKbdExternal = ([externalSceneID isKindOfClass:[NSString class]] &&
                                   ([(NSString *)externalSceneID rangeOfString:@"Keyboard" options:NSCaseInsensitiveSearch].location != NSNotFound));
             BOOL isAnyKeyboardLayer = (isKbd || isKbdProxy || isKbdExternal);
+            if (isAnyKeyboardLayer) {
+                foundAnyKeyboardLayer = YES;
+            }
 
             if (isKbd && keyboardHostCls && [keyboardHostCls instancesRespondToSelector:initKeyboardSel]) {
                 layerHost = ((id (*)(id, SEL, id, id))objc_msgSend)([keyboardHostCls alloc], initKeyboardSel, layer, scene);
@@ -769,8 +971,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     if (outKeyboardViews) {
         *outKeyboardViews = kbdViews;
     }
-    HFLog(@"fetchHostViewFromScene: contentLayers=%lu, fullscreenKeyboardLayers=%lu (inWindow=%d)",
-          (unsigned long)container.subviews.count, (unsigned long)kbdViews.count, g_keyboardInWindowEnabled);
+    if (outHasKeyboardLayer) {
+        *outHasKeyboardLayer = foundAnyKeyboardLayer;
+    }
+    HFLog(@"fetchHostViewFromScene: contentLayers=%lu, fullscreenKeyboardLayers=%lu, hasKeyboard=%d (inWindow=%d)",
+          (unsigned long)container.subviews.count, (unsigned long)kbdViews.count, foundAnyKeyboardLayer, g_keyboardInWindowEnabled);
 
     return (container.subviews.count > 0) ? container : nil;
 }
@@ -827,9 +1032,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self.hostedFBScene != scene) return;
         NSArray<UIView *> *kbdViews = nil;
-        UIView *hostView = [self fetchHostViewFromScene:scene keyboardHostViews:&kbdViews];
+        BOOL hasKbd = NO;
+        UIView *hostView = [self fetchHostViewFromScene:scene keyboardHostViews:&kbdViews hasKeyboardLayer:&hasKbd];
         if (hostView && hostView.subviews.count > 0) {
-            [self injectHostView:hostView keyboardHostViews:kbdViews isPresenter:NO];
+            [self injectHostView:hostView keyboardHostViews:kbdViews hasKeyboardLayer:hasKbd isPresenter:NO];
         } else {
             [self retryFetchHostView:scene maxAttempts:maxAttempts delay:0.15];
         }
@@ -837,10 +1043,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 }
 
 - (void)injectHostView:(UIView *)hostView isPresenter:(BOOL)isPresenter {
-    [self injectHostView:hostView keyboardHostViews:nil isPresenter:isPresenter];
+    [self injectHostView:hostView keyboardHostViews:nil hasKeyboardLayer:NO isPresenter:isPresenter];
 }
 
-- (void)injectHostView:(UIView *)hostView keyboardHostViews:(NSArray<UIView *> *)keyboardViews isPresenter:(BOOL)isPresenter {
+- (void)injectHostView:(UIView *)hostView keyboardHostViews:(NSArray<UIView *> *)keyboardViews hasKeyboardLayer:(BOOL)hasKeyboardLayer isPresenter:(BOOL)isPresenter {
     if (!hostView) return;
 
     [self stopObservingLayerManager];
@@ -874,8 +1080,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     self.hostedView = hostView;
     self.isPresenterFallback = isPresenter;
+    self.hasActiveKeyboardLayer = (!isPresenter && hasKeyboardLayer);
     [self syncSceneFrame];
     [self _updateFullscreenKeyboardVisibility];
+    [self _updateKeyboardExtensionAssertionsForActive:self.hasActiveKeyboardLayer allowRetry:YES];
 
     // 贴边单图标态下绝不淡出 appIconView 或显示 contentView，彻底修复 KVO 刷新图层导致贴边图标消失变回 App 画面的 Bug
     BOOL isDocked = (_currentState == HyperFloatingStateDockedLeft || _currentState == HyperFloatingStateDockedRight);
@@ -1024,6 +1232,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
         if ([settings respondsToSelector:@selector(setForeground:)]) settings.foreground = YES;
+        if ([settings respondsToSelector:@selector(setOccluded:)]) settings.occluded = NO;
         if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) settings.deactivationReasons = 0;
         if ([settings respondsToSelector:@selector(setBackgrounded:)]) settings.backgrounded = NO;
         if ([settings respondsToSelector:@selector(setSuspended:)]) settings.suspended = NO;
@@ -1122,6 +1331,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 - (void)hostApplication:(id)app {
     [self stopObservingLayerManager];
     [self _clearFullscreenKeyboardViews];
+    [self _invalidateForegroundAssertions];
+    [self _invalidateKeyboardExtensionAssertions];
+    self.hasActiveKeyboardLayer = NO;
 
     if (self.hostedView) {
         [self.hostedView removeFromSuperview];
@@ -1306,6 +1518,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self.view bringSubviewToFront:_bottomLeftArcView];
     [self.view bringSubviewToFront:_bottomRightArcView];
     [self _updateFullscreenKeyboardVisibility];
+    [self _updateForegroundAssertionsForExpanded:(state == HyperFloatingStateExpanded)];
 
     BOOL isExpanded = (state == HyperFloatingStateExpanded);
     self.contentView.userInteractionEnabled = isExpanded;
@@ -1721,6 +1934,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 - (void)hideForLockScreen {
     if (_currentState == HyperFloatingStateHidden) return;
     self.hiddenForLockScreen = YES;
+    [self _invalidateForegroundAssertions];
+    [self _invalidateKeyboardExtensionAssertions];
     [self _hidePillImmediately];
     [HyperFloatingWindow sharedInstance].hidden = YES;
 }
@@ -1754,6 +1969,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             }
         } @catch (__unused NSException *e) {}
         kill(self.hostedPid, SIGCONT);
+        [self _invalidateForegroundAssertions];
+        [self _updateForegroundAssertionsForExpanded:(_currentState == HyperFloatingStateExpanded)];
     }
 
     // 2. 检查当前 FBScene 是否仍有效，若失效则重新查找自然 Scene
@@ -1770,9 +1987,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     // 3. 强制将 FBScene 推回前台活跃状态并重新拉取最新的 LayerHostView
     [self ensureSceneActive:scene];
     NSArray<UIView *> *kbdViews = nil;
-    UIView *freshHost = [self fetchHostViewFromScene:scene keyboardHostViews:&kbdViews];
+    BOOL hasKbd = NO;
+    UIView *freshHost = [self fetchHostViewFromScene:scene keyboardHostViews:&kbdViews hasKeyboardLayer:&hasKbd];
     if (freshHost && freshHost.subviews.count > 0) {
-        [self injectHostView:freshHost keyboardHostViews:kbdViews isPresenter:NO];
+        [self injectHostView:freshHost keyboardHostViews:kbdViews hasKeyboardLayer:hasKbd isPresenter:NO];
     } else {
         [self syncSceneFrame];
         [self _updateFullscreenKeyboardVisibility];
@@ -1863,6 +2081,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     _currentState = HyperFloatingStateMini;
     [self _updateFullscreenKeyboardVisibility];
+    [self _updateForegroundAssertionsForExpanded:NO];
     [self _cancelCornerArcsTimer];
     [self _hidePillImmediately];
 
@@ -2551,6 +2770,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     _currentState = nextState;
     [self _updateFullscreenKeyboardVisibility];
+    [self _updateForegroundAssertionsForExpanded:(nextState == HyperFloatingStateExpanded)];
 
     [UIView animateWithDuration:0.55
                           delay:0.0

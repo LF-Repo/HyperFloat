@@ -17,7 +17,7 @@
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.6-Pre20</string>
+	<string>1.0.6-Pre22</string>
 	<key>NSPrincipalClass</key>
 	<string>HFRootListController</string>
 </dict>
