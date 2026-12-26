@@ -8,7 +8,7 @@
 @implementation HFRootListController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"HyperFloat";
+    self.title = @""; // 主页导航栏不显示 “HyperFloat” 设置项名称
     self.settingsController = [HFSettingsController new];
     self.settingsController.navigationOwner = self;
     [self addChildViewController:self.settingsController];

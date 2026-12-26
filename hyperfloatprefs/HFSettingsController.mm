@@ -57,7 +57,7 @@ static NSString *HFTitleForSettings(void) { return @"HyperFloat"; }
 
     _subtitleLabel = [UILabel new];
     _subtitleLabel.text = [NSString stringWithFormat:@"v%@", HF_VERSION_STRING];
-    _subtitleLabel.font = [UIFont systemFontOfSize:14];
+    _subtitleLabel.font = [UIFont systemFontOfSize:12];
     _subtitleLabel.textColor = UIColor.secondaryLabelColor;
     _subtitleLabel.textAlignment = NSTextAlignmentCenter;
     [self addSubview:_subtitleLabel];
@@ -67,9 +67,9 @@ static NSString *HFTitleForSettings(void) { return @"HyperFloat"; }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat titleH = 36, subH = 20;
-    _titleLabel.frame = CGRectMake(0, 22, CGRectGetWidth(self.bounds), titleH);
-    _subtitleLabel.frame = CGRectMake(0, CGRectGetMaxY(_titleLabel.frame) + 2,
+    CGFloat titleH = 36, subH = 18;
+    _titleLabel.frame = CGRectMake(0, 44, CGRectGetWidth(self.bounds), titleH);
+    _subtitleLabel.frame = CGRectMake(0, CGRectGetMaxY(_titleLabel.frame) + 4,
         CGRectGetWidth(self.bounds), subH);
 }
 @end
@@ -685,6 +685,137 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
 @end
 
 // ═══════════════════════════════════════════════════════════════
+// 子页面 4: 开发者（合并原「关于」中的两位作者）
+// ═══════════════════════════════════════════════════════════════
+
+@interface HFDevelopersController : UIViewController
+@property (nonatomic, strong) UITableView *table;
+@property (nonatomic, strong) HFSettingsTableCoordinator *coord;
+@end
+
+@implementation HFDevelopersController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"开发者";
+    self.coord = [HFSettingsTableCoordinator new];
+    __weak HFDevelopersController *weak = self;
+    self.coord.selection = ^(NSString *idf) {
+        HFDevelopersController *o = weak;
+        if (!o) return;
+        if ([idf isEqualToString:@"devLF"]) {
+            [o openProfileURL:@"http://www.coolapk.com/u/23347323"];
+        } else if ([idf isEqualToString:@"devGD"]) {
+            [o openProfileURL:@"http://www.coolapk.com/u/3092723"];
+        }
+    };
+    self.table = HFCreateTable(self, self.coord);
+    [self reloadValues];
+}
+
+- (void)reloadValues {
+    NSDictionary *rowLF = HFRow(@"devLF", @"LF", @"初始插件开发",
+        @"person.circle", 54, NO, YES);
+    NSDictionary *rowGD = HFRow(@"devGD", @"GodDancing", @"二次开发",
+        @"person.circle", 54, NO, YES);
+
+    self.coord.sections = @[@[rowLF, rowGD]];
+    self.coord.headers = @[@"开发者"];
+    self.coord.footers = @[@"点击条目可打开对应开发者的酷安菌主页。"];
+    [self.table reloadData];
+}
+
+- (void)openProfileURL:(NSString *)urlString {
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+}
+
+@end
+
+// ═══════════════════════════════════════════════════════════════
+// 子页面 5: 项目地址（与开发者页一致的页内跳转）
+// ═══════════════════════════════════════════════════════════════
+
+@interface HFProjectUrlController : UIViewController
+@property (nonatomic, strong) UITableView *table;
+@property (nonatomic, strong) HFSettingsTableCoordinator *coord;
+@end
+
+@implementation HFProjectUrlController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"项目地址";
+    self.coord = [HFSettingsTableCoordinator new];
+    __weak HFProjectUrlController *weak = self;
+    self.coord.selection = ^(NSString *idf) {
+        if (![idf isEqualToString:@"repoUrl"]) return;
+        NSURL *url = [NSURL URLWithString:@"https://github.com/LF-Repo/HyperFloat"];
+        if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        (void)weak;
+    };
+    self.table = HFCreateTable(self, self.coord);
+
+    NSDictionary *rowUrl = HFRow(@"repoUrl", @"GitHub 仓库",
+        @"github.com/LF-Repo/HyperFloat", @"link", 54, NO, YES);
+    self.coord.sections = @[@[rowUrl]];
+    self.coord.headers = @[@"项目地址"];
+    self.coord.footers = @[@"点击条目在浏览器中打开项目主页。"];
+}
+
+@end
+
+// ═══════════════════════════════════════════════════════════════
+// 大类子页面（主页入口点击进入，数据由主控制器按分组提供）
+// ═══════════════════════════════════════════════════════════════
+
+@interface HFGroupSettingsController : UIViewController
+@property (nonatomic, strong) UITableView *table;
+@property (nonatomic, strong) HFSettingsTableCoordinator *coord;
+@property (nonatomic, copy) NSString *pageTitle;
+@property (nonatomic, copy) NSDictionary *(^dataBuilder)(void);
+@property (nonatomic, copy) void (^selectionHandler)(NSString *idf);
+@end
+
+@implementation HFGroupSettingsController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = self.pageTitle;
+    self.coord = [HFSettingsTableCoordinator new];
+    __weak HFGroupSettingsController *weak = self;
+    self.coord.selection = ^(NSString *idf) {
+        HFGroupSettingsController *o = weak;
+        if (o && o.selectionHandler) o.selectionHandler(idf);
+    };
+    self.coord.toggleChanged = ^(NSString *key, BOOL on) {
+        HFBundleWritePreference(key, @(on));
+        [weak reloadValues];
+    };
+    self.coord.sliderChanged = ^(NSString *key, CGFloat value, UILabel *valueLabel) {
+        (void)valueLabel;
+        HFBundleWritePreference(key, @(value));
+    };
+    self.table = HFCreateTable(self, self.coord);
+    [self reloadValues];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadValues];
+}
+
+- (void)reloadValues {
+    NSDictionary *data = self.dataBuilder ? self.dataBuilder() : nil;
+    self.coord.sections = data[@"sections"] ?: @[];
+    self.coord.headers = data[@"headers"] ?: @[];
+    self.coord.footers = data[@"footers"] ?: @[];
+    [self.table reloadData];
+}
+
+@end
+
+// ═══════════════════════════════════════════════════════════════
 // HFSettingsController — 主设置页
 // ═══════════════════════════════════════════════════════════════
 
@@ -699,7 +830,8 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = HFTitleForSettings();
-    HFNavItem(self).title = self.title;
+    // 主页导航栏不显示 “HyperFloat” 设置项名称（大字标题保留）
+    HFNavItem(self).title = @"";
     HFNavItem(self).backBarButtonItem = [[UIBarButtonItem alloc]
         initWithTitle:self.title style:UIBarButtonItemStylePlain target:nil action:NULL];
 
@@ -731,11 +863,11 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     [self reloadValues];
 }
 
-- (void)reloadValues {
-    if (!self.coord) return;
+// 构建全部分组数据（供大类子页面按需取用）
+- (NSDictionary *)allSettingsData {
     NSDictionary *p = HFBundleReadPreferences();
 
-    // ── 浮窗行为 ──
+    // ── 窗口行为 ──
     NSMutableDictionary *rowSingle = [HFRow(@"singleMode", @"单小窗兼容模式",
         @"仅保留单个浮窗实例，还原 Pre22 单窗稳定体验", @"rectangle", 50, NO, NO) mutableCopy];
     rowSingle[@"hfToggle"] = @([p[HF_KEY_SINGLE_WINDOW_MODE] boolValue]);
@@ -758,9 +890,7 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     rowIconMenu[@"hfToggle"] = @([p[HF_KEY_ICON_MENU_ENABLED] boolValue]);
     rowIconMenu[@"hfPrefKey"] = HF_KEY_ICON_MENU_ENABLED;
 
-    NSArray *behavior = @[rowSingle, rowMax, rowSwitcher, rowIconMenu];
-
-    // ── 外观与输入法 ──
+    // ── 外观显示 ──
     NSInteger cr = [p[HF_KEY_CORNER_RADIUS] integerValue];
     if (cr < 0 || cr > 40) cr = 28;
     NSMutableDictionary *rowCR = [HFRow(@"cornerRadius", @"浮窗圆角",
@@ -790,9 +920,7 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     rowKbd[@"hfToggle"] = @([p[HF_KEY_KEYBOARD_IN_WINDOW] boolValue]);
     rowKbd[@"hfPrefKey"] = HF_KEY_KEYBOARD_IN_WINDOW;
 
-    NSArray *appearance = @[rowCR, rowMW, rowBlur, rowFreeResize, rowKbd];
-
-    // ── 手势与触控 ──
+    // ── 界面定制 ──
     BOOL overlayOn = [p[HF_KEY_SHOW_TOUCH_OVERLAY] boolValue];
     NSMutableDictionary *rowTouchZones = [HFRow(@"touchZones", @"触控热区调节",
         @"调节顶部/底部/底角热区并支持 1:1 红框测试", @"slider.horizontal.3", 52, NO, YES) mutableCopy];
@@ -819,7 +947,11 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     rowGesture[@"hfToggle"] = @([p[HF_KEY_GESTURE_ENABLED] boolValue]);
     rowGesture[@"hfPrefKey"] = HF_KEY_GESTURE_ENABLED;
 
-    NSArray *gestures = @[rowTouchZones, rowPillEditor, rowSide, rowMenu, rowGesture];
+    // ── 各分组装配（按新分类整理） ──
+    NSArray *windowSec     = @[rowSingle, rowMax, rowFreeResize, rowSide];
+    NSArray *invokeSec     = @[rowGesture, rowSwitcher, rowIconMenu, rowMenu];
+    NSArray *appearanceSec = @[rowCR, rowMW, rowBlur, rowKbd];
+    NSArray *customizeSec  = @[rowTouchZones, rowPillEditor];
 
     // ── 兼容性 ──
     NSMutableDictionary *rowCam = [HFRow(@"cameraBg", @"相机后台兼容",
@@ -860,29 +992,82 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     NSString *sysVer = [UIDevice currentDevice].systemVersion ?: @"";
     NSDictionary *rowVersion = HFRow(@"ver", @"HyperFloat 版本", HF_VERSION_STRING,
         @"info.circle", 44, NO, NO);
-    NSMutableDictionary *rowAuthor = [HFRow(@"author", @"原作者", @"LF",
-        @"person.circle", 44, NO, YES) mutableCopy];
-    rowAuthor[@"value"] = @"LF";
+    NSMutableDictionary *rowDev = [HFRow(@"developers", @"开发者",
+        @"LF · GodDancing", @"person.2.circle", 44, NO, YES) mutableCopy];
+    rowDev[@"value"] = @"查看";
 
-    NSMutableDictionary *rowAuthor2 = [HFRow(@"author2", @"原作者", @"GodDancing",
-        @"person.circle", 44, NO, YES) mutableCopy];
-    rowAuthor2[@"value"] = @"GodDancing";
+    NSDictionary *rowRepo = HFRow(@"projectUrl", @"项目地址",
+        @"github.com/LF-Repo/HyperFloat", @"link", 44, NO, YES);
 
-    NSArray *about = @[rowVersion, rowAuthor, rowAuthor2];
+    NSArray *about = @[rowVersion, rowDev, rowRepo];
 
-    self.coord.sections = @[behavior, appearance, gestures, compat, debugSec, about];
-    self.coord.headers = @[@"浮窗行为", @"外观与输入法", @"手势与触控", @"兼容性", @"调试与日志", @"关于"];
-    self.coord.footers = @[
-        @"最多可同时保持的浮窗数量，超出自动关闭最早的",
-        @"圆角设为 0 为直角；所有开关与外观选项实时生效",
-        @"",
-        @"相机后台兼容变更后建议注销或重启目标 App 生效",
-        @"日志保存在越狱环境的 /var/mobile/Library/Logs/HyperFloat/ 目录",
-        [NSString stringWithFormat:@"HyperFloat v%@ · %@ iOS %@", HF_VERSION_STRING, deviceName, sysVer]
-    ];
+    return @{
+        @"sections": @[windowSec, invokeSec, appearanceSec, customizeSec, compat, debugSec, about],
+        @"headers": @[@"窗口行为", @"唤起方式", @"外观显示", @"界面定制", @"兼容性", @"调试与日志", @"关于"],
+        @"footers": @[
+            @"多窗数量超出上限时自动关闭最早的；侧边吸附与自由小窗实时生效",
+            @"选择你习惯的浮窗呼出入口，可多选开启",
+            @"圆角设为 0 为直角；所有开关与外观选项实时生效",
+            @"细调触控热区与顶部小药丸按钮，支持实时预览",
+            @"相机后台兼容变更后建议注销或重启目标 App 生效",
+            @"日志保存在越狱环境的 /var/mobile/Library/Logs/HyperFloat/ 目录",
+            [NSString stringWithFormat:@"HyperFloat v%@ · %@ iOS %@", HF_VERSION_STRING, deviceName, sysVer]
+        ],
+    };
+}
+
+// ── 大类 → 分组映射（主页入口点击进入的子页面数据） ──
+- (NSDictionary *)groupDataForKey:(NSString *)key {
+    NSDictionary *all = [self allSettingsData];
+    NSArray<NSNumber *> *indexes = nil;
+    if ([key isEqualToString:@"groupWindow"]) {
+        indexes = @[@0, @1];          // 窗口行为 + 唤起方式
+    } else if ([key isEqualToString:@"groupAppearance"]) {
+        indexes = @[@2, @3];          // 外观显示 + 界面定制
+    } else if ([key isEqualToString:@"groupSystem"]) {
+        indexes = @[@4, @5];          // 兼容性 + 调试与日志
+    } else if ([key isEqualToString:@"groupAbout"]) {
+        indexes = @[@6];              // 关于
+    }
+    if (!indexes) return all;
+
+    NSArray *sections = all[@"sections"];
+    NSArray *headers = all[@"headers"];
+    NSArray *footers = all[@"footers"];
+    NSMutableArray *secOut = [NSMutableArray array];
+    NSMutableArray *headOut = [NSMutableArray array];
+    NSMutableArray *footOut = [NSMutableArray array];
+    for (NSNumber *idx in indexes) {
+        NSUInteger i = idx.unsignedIntegerValue;
+        if (i < sections.count) {
+            [secOut addObject:sections[i]];
+            [headOut addObject:(i < headers.count ? headers[i] : @"")];
+            [footOut addObject:(i < footers.count ? footers[i] : @"")];
+        }
+    }
+    return @{@"sections": secOut, @"headers": headOut, @"footers": footOut};
+}
+
+// ── 主设置页：只显示四个大类入口 ──
+- (void)reloadValues {
+    if (!self.coord) return;
+
+    NSDictionary *rowWindow = HFRow(@"groupWindow", @"窗口与手势",
+        @"窗口行为、多窗数量与浮窗呼出方式", @"hand.draw", 56, NO, YES);
+    NSDictionary *rowAppearance = HFRow(@"groupAppearance", @"外观与定制",
+        @"圆角、尺寸、模糊与热区、小药丸编辑", @"paintbrush", 56, NO, YES);
+    NSDictionary *rowSystem = HFRow(@"groupSystem", @"兼容与调试",
+        @"相机兼容、前台保持、Scene 与日志", @"wrench.and.screwdriver", 56, NO, YES);
+    NSDictionary *rowAbout = HFRow(@"groupAbout", @"关于",
+        [NSString stringWithFormat:@"v%@", HF_VERSION_STRING], @"info.circle", 56, NO, YES);
+
+    self.coord.sections = @[@[rowWindow, rowAppearance, rowSystem], @[rowAbout]];
+    self.coord.headers = @[@"设置", @"关于"];
+    self.coord.footers = @[@"所有细分选项已按用途归入上方大类", @"HyperFloat 由 LF 初始开发，GodDancing 二次开发"];
+
     if (!self.aboutHeader) {
         self.aboutHeader = [[HFAboutHeaderView alloc]
-            initWithFrame:CGRectMake(0, 0, CGRectGetWidth(self.settingsTable.bounds), 88)];
+            initWithFrame:CGRectMake(0, 0, CGRectGetWidth(self.settingsTable.bounds), 116)];
         self.settingsTable.tableHeaderView = self.aboutHeader;
     }
     [self.settingsTable reloadData];
@@ -897,7 +1082,9 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
 }
 
 - (void)handleSelect:(NSString *)idf {
-    if ([idf isEqual:@"maxWindows"]) {
+    if ([idf hasPrefix:@"group"]) {
+        [self pushGroupForKey:idf];
+    } else if ([idf isEqual:@"maxWindows"]) {
         [self pushValuePicker:HF_KEY_MAX_WINDOWS title:@"最大浮窗数"
             values:@[@1,@2,@3,@4,@5,@6,@7,@8]
             labels:@[@"1 个",@"2 个",@"3 个",@"4 个 (默认)",@"5 个",@"6 个",@"7 个",@"8 个"]
@@ -940,13 +1127,38 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
             removed = [[NSFileManager defaultManager] removeItemAtPath:filePath error:nil];
         }
         [self _showAlertTitle:@"清理完成" message:removed ? @"已删除日志文件。" : @"当前没有需要清理的日志文件。"];
-    } else if ([idf isEqual:@"author"]) {
-        NSURL *url = [NSURL URLWithString:@"http://www.coolapk.com/u/23347323"];
-        if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
-    } else if ([idf isEqual:@"author2"]) {
-        NSURL *url = [NSURL URLWithString:@"http://www.coolapk.com/u/3092723"];
-        if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    } else if ([idf isEqual:@"developers"]) {
+        HFDevelopersController *vc = [HFDevelopersController new];
+        [HFNavCtrl(self) pushViewController:vc animated:YES];
+    } else if ([idf isEqual:@"projectUrl"]) {
+        HFProjectUrlController *vc = [HFProjectUrlController new];
+        [HFNavCtrl(self) pushViewController:vc animated:YES];
     }
+}
+
+- (void)pushGroupForKey:(NSString *)key {
+    static NSDictionary<NSString *, NSString *> *titles = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        titles = @{
+            @"groupWindow":     @"窗口与手势",
+            @"groupAppearance": @"外观与定制",
+            @"groupSystem":     @"兼容与调试",
+            @"groupAbout":      @"关于",
+        };
+    });
+    __weak HFSettingsController *weak = self;
+    HFGroupSettingsController *vc = [HFGroupSettingsController new];
+    vc.pageTitle = titles[key] ?: @"设置";
+    vc.dataBuilder = ^NSDictionary *{
+        HFSettingsController *o = weak;
+        return o ? [o groupDataForKey:key] : nil;
+    };
+    vc.selectionHandler = ^(NSString *idf) {
+        HFSettingsController *o = weak;
+        if (o) [o handleSelect:idf];
+    };
+    [HFNavCtrl(self) pushViewController:vc animated:YES];
 }
 
 - (void)pushValuePicker:(NSString *)key title:(NSString *)title
