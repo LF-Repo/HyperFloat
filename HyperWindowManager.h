@@ -21,6 +21,7 @@
 - (CGFloat)resolveDockedYForWindow:(HyperFloatingWindow *)targetWindow proposedCenterY:(CGFloat)proposedY;
 
 - (void)applyInterfaceOrientation:(UIInterfaceOrientation)orientation duration:(NSTimeInterval)duration force:(BOOL)force;
+- (void)handleHostedScene:(id)scene didChangeOrientation:(UIInterfaceOrientation)orientation;
 - (void)hideAllForLockScreen;
 - (void)restoreAllAfterUnlock;
 - (void)handleFrontDisplayDidChangeToBundleID:(NSString *)bundleID;

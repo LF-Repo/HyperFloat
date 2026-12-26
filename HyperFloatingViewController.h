@@ -73,6 +73,9 @@
 
 - (CGRect)hyperLogicalScreenBounds;
 - (CGRect)hyperPhysicalScreenBounds;
+- (UIInterfaceOrientation)hostedSceneInterfaceOrientation;
+- (BOOL)isHostedSceneLandscape;
+- (void)handleHostedSceneOrientationChanged:(UIInterfaceOrientation)orientation;
 - (void)handleOrientationChange;
 
 - (void)hostApplication:(id)app;

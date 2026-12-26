@@ -171,7 +171,7 @@ static BOOL HFValidOrientation(UIInterfaceOrientation orientation) {
 }
 
 - (void)showWithApp:(id)app isLeft:(BOOL)isLeft {
-    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    CGFloat screenW = (self.bounds.size.width > 0.0) ? self.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
     CGPoint defaultPt = CGPointMake(isLeft ? 67.0 : (screenW - 67.0), 140.0);
     [self showWithApp:app atPoint:defaultPt isLeft:isLeft];
 }
@@ -187,21 +187,15 @@ static BOOL HFValidOrientation(UIInterfaceOrientation orientation) {
     self.hidden = NO;
     self.alpha = 1.0;
 
-    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
-    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
-    CGFloat aspect = (screenW > 0.0) ? (screenH / screenW) : 2.16;
-    CGFloat miniW = g_miniWindowWidth;
-    CGFloat miniH = MIN(miniW * aspect, screenH - 90.0);
+    CGRect vpBounds = (self.bounds.size.width > 0.0 && self.bounds.size.height > 0.0) ? self.bounds : [UIScreen mainScreen].bounds;
+    CGFloat screenW = vpBounds.size.width;
+    CGFloat screenH = vpBounds.size.height;
+    BOOL isViewportLandscape = (screenW > screenH);
+    CGFloat topSafe = isViewportLandscape ? 16.0 : 54.0;
+    CGFloat bottomSafe = isViewportLandscape ? 16.0 : 45.0;
 
-    CGFloat targetX = point.x - miniW * 0.5;
-    CGFloat targetY = point.y - miniH * 0.35;
-    CGRect mini = CGRectMake(
-        MAX(12.0, MIN(targetX, screenW - miniW - 12.0)),
-        MAX(54.0, MIN(targetY, screenH - miniH - 45.0)),
-        miniW,
-        miniH
-    );
-    vc.miniFrame = mini;
+    CGRect logical = [vc hyperLogicalScreenBounds];
+    CGFloat portraitAspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
 
     NSString *bid = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
     if (bid.length > 0) {
@@ -213,6 +207,30 @@ static BOOL HFValidOrientation(UIInterfaceOrientation orientation) {
     vc.windowWrapperView.alpha = 0.0;
 
     [vc hostApplication:app];
+
+    BOOL isAppLandscape = [vc isHostedSceneLandscape];
+    CGFloat miniW, miniH;
+    if (isAppLandscape) {
+        miniW = MIN(screenW - 24.0, MAX(g_miniWindowWidth * 1.45, 160.0));
+        miniH = MIN(miniW / portraitAspect, screenH - topSafe - bottomSafe);
+    } else {
+        miniW = g_miniWindowWidth;
+        miniH = MIN(miniW * portraitAspect, screenH - topSafe - bottomSafe);
+        if (isViewportLandscape) {
+            miniW = miniH / portraitAspect;
+        }
+    }
+
+    CGFloat targetX = point.x - miniW * 0.5;
+    CGFloat targetY = point.y - miniH * 0.35;
+    CGRect mini = CGRectMake(
+        MAX(12.0, MIN(targetX, screenW - miniW - 12.0)),
+        MAX(topSafe, MIN(targetY, screenH - miniH - bottomSafe)),
+        miniW,
+        miniH
+    );
+    vc.miniFrame = mini;
+
     vc.useFixedExpandScaleFromBottomGesture = YES;
     [vc switchToState:HyperFloatingStateMini animated:YES];
     [vc showShellOutlineForAutoHide];

@@ -224,7 +224,113 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 }
 
 - (CGRect)hyperPhysicalScreenBounds {
+    if (self.isViewLoaded && self.view.bounds.size.width > 0.0 && self.view.bounds.size.height > 0.0) {
+        return self.view.bounds;
+    }
     return [UIScreen mainScreen].bounds;
+}
+
+- (UIInterfaceOrientation)hostedSceneInterfaceOrientation {
+    FBScene *scene = self.hostedFBScene;
+    if (scene) {
+        @try {
+            if ([scene respondsToSelector:@selector(clientSettings)]) {
+                id cs = [scene clientSettings];
+                if (cs && [cs respondsToSelector:@selector(interfaceOrientation)]) {
+                    UIInterfaceOrientation ori = [cs interfaceOrientation];
+                    if (ori >= UIInterfaceOrientationPortrait && ori <= UIInterfaceOrientationLandscapeLeft) {
+                        return ori;
+                    }
+                }
+            }
+            if ([scene respondsToSelector:@selector(settings)]) {
+                id st = [scene settings];
+                if (st && [st respondsToSelector:@selector(interfaceOrientation)]) {
+                    UIInterfaceOrientation ori = [st interfaceOrientation];
+                    if (ori >= UIInterfaceOrientationPortrait && ori <= UIInterfaceOrientationLandscapeLeft) {
+                        return ori;
+                    }
+                }
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    return UIInterfaceOrientationPortrait;
+}
+
+- (BOOL)isHostedSceneLandscape {
+    return UIInterfaceOrientationIsLandscape([self hostedSceneInterfaceOrientation]);
+}
+
+- (void)handleHostedSceneOrientationChanged:(UIInterfaceOrientation)orientation {
+    if (!self.isViewLoaded || _currentState == HyperFloatingStateHidden) return;
+    BOOL toLandscape = UIInterfaceOrientationIsLandscape(orientation);
+
+    CGRect vp = [self hyperPhysicalScreenBounds];
+    CGFloat screenW = vp.size.width;
+    CGFloat screenH = vp.size.height;
+    BOOL isViewportLandscape = (screenW > screenH);
+    CGFloat topSafe = isViewportLandscape ? 16.0 : 54.0;
+    CGFloat bottomSafe = isViewportLandscape ? 16.0 : 45.0;
+    CGRect logical = [self hyperLogicalScreenBounds];
+    CGFloat portraitAspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
+
+    // 同步更新迷你窗与大窗尺寸为目标方向比例
+    CGFloat miniW, miniH;
+    if (toLandscape) {
+        miniW = MIN(screenW - 24.0, MAX(g_miniWindowWidth * 1.45, 160.0));
+        miniH = MIN(miniW / portraitAspect, screenH - topSafe - bottomSafe);
+    } else {
+        miniW = g_miniWindowWidth;
+        miniH = MIN(miniW * portraitAspect, screenH - topSafe - bottomSafe);
+        if (isViewportLandscape) miniW = miniH / portraitAspect;
+    }
+    CGRect newMini = self.miniFrame;
+    newMini.size = CGSizeMake(miniW, miniH);
+    newMini.origin.x = MAX(12.0, MIN(newMini.origin.x, screenW - miniW - 12.0));
+    newMini.origin.y = MAX(topSafe, MIN(newMini.origin.y, screenH - miniH - bottomSafe));
+    self.miniFrame = newMini;
+
+    CGFloat expW, expH;
+    if (toLandscape) {
+        expW = isViewportLandscape ? MIN(screenW * 0.52, 420.0) : (screenW * 0.86);
+        expH = MIN(expW / portraitAspect, screenH - topSafe - bottomSafe);
+    } else if (isViewportLandscape) {
+        expH = MIN(screenH - topSafe - bottomSafe, 320.0);
+        expW = expH / portraitAspect;
+    } else {
+        expW = screenW * 0.70;
+        expH = MIN(expW * portraitAspect, screenH - topSafe - bottomSafe);
+    }
+    CGPoint curCenter = self.windowWrapperView.center;
+    CGRect newExp = CGRectMake(
+        MAX(12.0, MIN(curCenter.x - expW * 0.5, screenW - expW - 12.0)),
+        MAX(topSafe, MIN(curCenter.y - expH * 0.5, screenH - expH - bottomSafe)),
+        expW,
+        expH
+    );
+    self.expandedFrame = newExp;
+
+    if (_currentState == HyperFloatingStateExpanded || _currentState == HyperFloatingStateMini) {
+        CGRect target = (_currentState == HyperFloatingStateExpanded) ? newExp : newMini;
+        BOOL isExp = (_currentState == HyperFloatingStateExpanded);
+        [UIView animateWithDuration:0.32
+                              delay:0.0
+             usingSpringWithDamping:0.88
+              initialSpringVelocity:0.0
+                            options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                         animations:^{
+            self.windowWrapperView.frame = target;
+            self.headerHandleBar.frame = CGRectMake((target.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
+            [self _layoutBottomChromeForFrame:target expanded:isExp];
+            [UIView performWithoutAnimation:^{
+                [self _updateTouchZonesForSize:target.size expanded:isExp];
+            }];
+            [self.view layoutIfNeeded];
+            [self syncSceneFrame];
+        } completion:nil];
+    } else {
+        [self syncSceneFrame];
+    }
 }
 
 - (BOOL)shouldAutorotate { return YES; }
@@ -232,30 +338,54 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
 - (void)handleOrientationChange {
     if (!self.isViewLoaded) return;
-    CGRect physical = [self hyperPhysicalScreenBounds];
-    CGFloat screenW = physical.size.width;
-    CGFloat screenH = physical.size.height;
-    CGRect logical = [self hyperLogicalScreenBounds];
-    CGFloat aspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
+    CGRect vp = [self hyperPhysicalScreenBounds];
+    CGFloat screenW = vp.size.width;
+    CGFloat screenH = vp.size.height;
+    BOOL isViewportLandscape = (screenW > screenH);
+    CGFloat topSafe = isViewportLandscape ? 16.0 : 54.0;
+    CGFloat bottomSafe = isViewportLandscape ? 16.0 : 45.0;
 
-    CGFloat miniW = g_miniWindowWidth;
-    CGFloat miniH = MIN(miniW * aspect, screenH - 90.0);
+    CGRect logical = [self hyperLogicalScreenBounds];
+    CGFloat portraitAspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
+    BOOL isAppLandscape = [self isHostedSceneLandscape];
+
+    CGFloat miniW, miniH;
+    if (isAppLandscape) {
+        miniW = MIN(screenW - 24.0, MAX(g_miniWindowWidth * 1.45, 160.0));
+        miniH = MIN(miniW / portraitAspect, screenH - topSafe - bottomSafe);
+    } else {
+        miniW = g_miniWindowWidth;
+        miniH = MIN(miniW * portraitAspect, screenH - topSafe - bottomSafe);
+        if (isViewportLandscape) {
+            miniW = miniH / portraitAspect;
+        }
+    }
+
     BOOL wasLeft = (self.windowWrapperView.center.x < screenW * 0.5);
     CGRect mini = self.miniFrame;
     mini.size = CGSizeMake(miniW, miniH);
     mini.origin.x = wasLeft ? 12.0 : MAX(12.0, screenW - miniW - 12.0);
-    mini.origin.y = MAX(54.0, MIN(mini.origin.y, screenH - miniH - 45.0));
+    mini.origin.y = MAX(topSafe, MIN(mini.origin.y, screenH - miniH - bottomSafe));
     self.miniFrame = mini;
 
     if (_currentState == HyperFloatingStateExpanded) {
         CGRect f = self.expandedFrame;
         if (f.size.width > screenW * 0.94 || f.size.height > screenH * 0.90) {
-            CGFloat expW = MIN(screenW * 0.70, screenH * 0.42);
-            CGFloat expH = MIN(expW * aspect, screenH - 90.0);
+            CGFloat expW, expH;
+            if (isAppLandscape) {
+                expW = isViewportLandscape ? MIN(screenW * 0.52, 420.0) : (screenW * 0.86);
+                expH = MIN(expW / portraitAspect, screenH - topSafe - bottomSafe);
+            } else if (isViewportLandscape) {
+                expH = MIN(screenH - topSafe - bottomSafe, 320.0);
+                expW = expH / portraitAspect;
+            } else {
+                expW = screenW * 0.70;
+                expH = MIN(expW * portraitAspect, screenH - topSafe - bottomSafe);
+            }
             f.size = CGSizeMake(expW, expH);
         }
         f.origin.x = MAX(12.0, MIN(f.origin.x, screenW - f.size.width - 12.0));
-        f.origin.y = MAX(45.0, MIN(f.origin.y, screenH - f.size.height - 45.0));
+        f.origin.y = MAX(topSafe, MIN(f.origin.y, screenH - f.size.height - bottomSafe));
         self.expandedFrame = f;
         self.windowWrapperView.frame = f;
         self.headerHandleBar.frame = CGRectMake((f.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
@@ -266,10 +396,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         [self _layoutBottomChromeForFrame:mini expanded:NO];
         [self _updateTouchZonesForSize:mini.size expanded:NO];
     } else if (_currentState == HyperFloatingStateDockedLeft) {
-        CGFloat dockY = MAX(54.0, MIN(self.windowWrapperView.frame.origin.y, screenH - 48.0 - 45.0));
+        CGFloat dockY = MAX(topSafe, MIN(self.windowWrapperView.frame.origin.y, screenH - 48.0 - bottomSafe));
         self.windowWrapperView.frame = CGRectMake(-24.0, dockY, 48.0, 48.0);
     } else if (_currentState == HyperFloatingStateDockedRight) {
-        CGFloat dockY = MAX(54.0, MIN(self.windowWrapperView.frame.origin.y, screenH - 48.0 - 45.0));
+        CGFloat dockY = MAX(topSafe, MIN(self.windowWrapperView.frame.origin.y, screenH - 48.0 - bottomSafe));
         self.windowWrapperView.frame = CGRectMake(screenW - 24.0, dockY, 48.0, 48.0);
     }
 
@@ -1039,7 +1169,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     UIView *container = [[UIView alloc] initWithFrame:self.contentView.bounds];
     container.backgroundColor = [UIColor clearColor];
     container.clipsToBounds = YES;
-    container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    // 禁止 autoresizingMask：hostedView 由 syncSceneFrame 通过 bounds/center/transform 精确驱动（含横屏旋转），
+    // 若保留 FlexibleWidth|Height 会在 transform 非单位矩阵时被 UIKit 布局系统破坏几何导致画面偏移/半屏
+    container.autoresizingMask = UIViewAutoresizingNone;
 
     NSMutableArray<UIView *> *kbdViews = [NSMutableArray array];
     BOOL foundAnyKeyboardLayer = NO;
@@ -1192,8 +1324,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         self.scenePresenter = nil;
     }
 
+    hostView.transform = CGAffineTransformIdentity;
+    hostView.autoresizingMask = UIViewAutoresizingNone;
     hostView.frame = self.contentView.bounds;
-    hostView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     hostView.clipsToBounds = YES;
     hostView.backgroundColor = [UIColor clearColor];
     [self.contentView addSubview:hostView];
@@ -1701,32 +1834,42 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     if (!self.hostedView || self.hostedView.superview != self.contentView) return;
 
-    if (g_freeResizeEnabled) {
-        // 自由小窗模式：逻辑全屏画布 + 等比 Aspect Fill（MAX）居中裁切，画面不被压扁变形
-        CGRect logicalBounds = [self hyperLogicalScreenBounds];
-        CGFloat canvasW = MAX(1.0, logicalBounds.size.width);
-        CGFloat canvasH = MAX(1.0, logicalBounds.size.height);
-        CGFloat scale = MAX(contentSize.width / canvasW, contentSize.height / canvasH);
+    // _UIContextLayerHostView 在 iOS 上已按 App 自身方向摆正渲染（横屏为 longSide×shortSide，竖屏为 shortSide×longSide），
+    // 无需对 hostedView 额外叠加 ±90° 旋转，只需将画布 bounds 设为 visW×visH 再按比例缩放即可
+    CGRect logicalBounds = [self hyperLogicalScreenBounds];
+    CGFloat shortSide = MAX(1.0, logicalBounds.size.width);
+    CGFloat longSide  = MAX(1.0, logicalBounds.size.height);
 
-        if (!CGSizeEqualToSize(self.hostedView.bounds.size, CGSizeMake(canvasW, canvasH))) {
-            self.hostedView.bounds = CGRectMake(0.0, 0.0, canvasW, canvasH);
+    UIInterfaceOrientation sceneOri = [self hostedSceneInterfaceOrientation];
+    BOOL isSceneLandscape = UIInterfaceOrientationIsLandscape(sceneOri);
+    CGFloat visW = isSceneLandscape ? longSide : shortSide;
+    CGFloat visH = isSceneLandscape ? shortSide : longSide;
+
+    CGRect bufferBounds = CGRectMake(0.0, 0.0, visW, visH);
+    if (!CGSizeEqualToSize(self.hostedView.bounds.size, bufferBounds.size)) {
+        self.hostedView.bounds = bufferBounds;
+    }
+    for (UIView *sub in self.hostedView.subviews) {
+        if (!CGRectEqualToRect(sub.frame, bufferBounds)) {
+            sub.frame = bufferBounds;
         }
-        CGPoint centerPt = CGPointMake(contentSize.width * 0.5, contentSize.height * 0.5);
-        if (!CGPointEqualToPoint(self.hostedView.center, centerPt)) {
-            self.hostedView.center = centerPt;
-        }
-        CGAffineTransform targetTransform = CGAffineTransformMakeScale(scale, scale);
-        if (!CGAffineTransformEqualToTransform(self.hostedView.transform, targetTransform)) {
-            self.hostedView.transform = targetTransform;
-        }
+    }
+    CGPoint centerPt = CGPointMake(contentSize.width * 0.5, contentSize.height * 0.5);
+    if (!CGPointEqualToPoint(self.hostedView.center, centerPt)) {
+        self.hostedView.center = centerPt;
+    }
+
+    CGAffineTransform targetTransform;
+    if (g_freeResizeEnabled) {
+        CGFloat scale = MAX(contentSize.width / visW, contentSize.height / visH);
+        targetTransform = CGAffineTransformMakeScale(scale, scale);
     } else {
-        // 锁定屏幕纵横比模式：整屏按比例完整映射
-        CGRect screenBounds = [UIScreen mainScreen].bounds;
-        self.hostedView.bounds = screenBounds;
-        self.hostedView.center = CGPointMake(contentSize.width * 0.5, contentSize.height * 0.5);
-        CGFloat scaleX = contentSize.width / screenBounds.size.width;
-        CGFloat scaleY = contentSize.height / screenBounds.size.height;
-        self.hostedView.transform = CGAffineTransformMakeScale(scaleX, scaleY);
+        CGFloat scaleX = contentSize.width / visW;
+        CGFloat scaleY = contentSize.height / visH;
+        targetTransform = CGAffineTransformMakeScale(scaleX, scaleY);
+    }
+    if (!CGAffineTransformEqualToTransform(self.hostedView.transform, targetTransform)) {
+        self.hostedView.transform = targetTransform;
     }
 
     if (self.isPresenterFallback) {
@@ -1768,7 +1911,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     self.contentView.userInteractionEnabled = isExpanded;
     self.touchBlockerView.hidden = isExpanded;
 
-    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    CGFloat screenW = [self hyperPhysicalScreenBounds].size.width;
     CGRect targetFrame = self.windowWrapperView.frame;
     CGFloat targetAlpha = 1.0;
     CGFloat targetRadius = 24.0;
@@ -2370,8 +2513,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 }
 
 - (void)_snapToHangUpMiniIsLeft:(BOOL)isLeft keepNearestY:(BOOL)keepNearestY {
-    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
-    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    CGRect vp = [self hyperPhysicalScreenBounds];
+    CGFloat screenW = vp.size.width;
+    CGFloat screenH = vp.size.height;
+    BOOL isViewportLandscape = (screenW > screenH);
+    CGFloat topSafe = isViewportLandscape ? 16.0 : 54.0;
+    CGFloat bottomSafe = isViewportLandscape ? 16.0 : 45.0;
 
     // 把视觉上的 transform 折叠回真实的 frame，防止弹簧过渡跳帧
     CGRect currentVisualFrame = self.windowWrapperView.frame;
@@ -2382,11 +2529,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     CGRect mini = self.miniFrame;
     mini.origin.x = isLeft ? 12.0 : (screenW - mini.size.width - 12.0);
     if (keepNearestY) {
-        // 以窗口顶部 Y 坐标为基准对齐迷你小窗顶部，约束在安全上下边界内
         CGFloat targetY = currentVisualFrame.origin.y;
-        mini.origin.y = MAX(54.0, MIN(targetY, screenH - mini.size.height - 45.0));
+        mini.origin.y = MAX(topSafe, MIN(targetY, screenH - mini.size.height - bottomSafe));
     } else {
-        mini.origin.y = 70.0;
+        mini.origin.y = isViewportLandscape ? 20.0 : 70.0;
     }
     self.miniFrame = mini;
 
@@ -2482,20 +2628,24 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
  * 若小图标未移动则精准回到进入前的位置；若小图标被上下/左右移动过，则自然呈现对应的相对位移。
  */
 - (CGRect)_computeRestoreFrameForDockRect:(CGRect)dockRect isLeft:(BOOL)isLeft targetState:(HyperFloatingState)targetState {
-    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
-    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    CGRect vp = [self hyperPhysicalScreenBounds];
+    CGFloat screenW = vp.size.width;
+    CGFloat screenH = vp.size.height;
+    BOOL isViewportLandscape = (screenW > screenH);
+    CGFloat topSafe = isViewportLandscape ? 16.0 : 54.0;
+    CGFloat bottomSafe = isViewportLandscape ? 16.0 : 45.0;
 
     if (targetState == HyperFloatingStateMini) {
         CGSize miniSize = self.miniFrame.size;
         CGFloat x = isLeft ? 12.0 : (screenW - miniSize.width - 12.0);
         CGFloat dockMidY = CGRectGetMidY(dockRect);
-        CGFloat y = MAX(54.0, MIN(dockMidY - miniSize.height * 0.5, screenH - miniSize.height - 45.0));
+        CGFloat y = MAX(topSafe, MIN(dockMidY - miniSize.height * 0.5, screenH - miniSize.height - bottomSafe));
         return CGRectMake(x, y, miniSize.width, miniSize.height);
     }
 
     CGSize expSize = self.expandedFrame.size;
     CGFloat x = isLeft ? 12.0 : (screenW - expSize.width - 12.0);
-    CGFloat y = MAX(54.0, MIN(dockRect.origin.y, screenH - expSize.height - 45.0));
+    CGFloat y = MAX(topSafe, MIN(dockRect.origin.y, screenH - expSize.height - bottomSafe));
     return CGRectMake(x, y, expSize.width, expSize.height);
 }
 
@@ -2504,19 +2654,23 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
  * 映射到大窗的全屏安全可移动范围（不缓存旧坐标，拖到哪儿就在对应全屏相对位置展开）。
  */
 - (CGRect)_computeExpandedFrameFromMiniRect:(CGRect)miniRect {
-    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
-    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    CGRect vp = [self hyperPhysicalScreenBounds];
+    CGFloat screenW = vp.size.width;
+    CGFloat screenH = vp.size.height;
+    BOOL isViewportLandscape = (screenW > screenH);
+    CGFloat topSafe = isViewportLandscape ? 16.0 : 54.0;
+    CGFloat bottomSafe = isViewportLandscape ? 16.0 : 45.0;
     CGSize expSize = self.expandedFrame.size;
 
     CGFloat miniMaxX = MAX(1.0, screenW - miniRect.size.width - 24.0);
-    CGFloat miniMaxY = MAX(1.0, screenH - miniRect.size.height - 54.0 - 45.0);
+    CGFloat miniMaxY = MAX(1.0, screenH - miniRect.size.height - topSafe - bottomSafe);
     CGFloat rx = MAX(0.0, MIN((miniRect.origin.x - 12.0) / miniMaxX, 1.0));
-    CGFloat ry = MAX(0.0, MIN((miniRect.origin.y - 54.0) / miniMaxY, 1.0));
+    CGFloat ry = MAX(0.0, MIN((miniRect.origin.y - topSafe) / miniMaxY, 1.0));
 
     CGFloat expMaxX = MAX(0.0, screenW - expSize.width - 24.0);
-    CGFloat expMaxY = MAX(0.0, screenH - expSize.height - 54.0 - 45.0);
+    CGFloat expMaxY = MAX(0.0, screenH - expSize.height - topSafe - bottomSafe);
     CGFloat targetX = 12.0 + rx * expMaxX;
-    CGFloat targetY = 54.0 + ry * expMaxY;
+    CGFloat targetY = topSafe + ry * expMaxY;
     return CGRectMake(targetX, targetY, expSize.width, expSize.height);
 }
 
@@ -2525,13 +2679,17 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 - (void)_pillDockTapped:(id)sender {
     [self _hidePillImmediately];
     if (!g_sideDockingEnabled) return;
-    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
-    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    CGRect vp = [self hyperPhysicalScreenBounds];
+    CGFloat screenW = vp.size.width;
+    CGFloat screenH = vp.size.height;
+    BOOL isViewportLandscape = (screenW > screenH);
+    CGFloat topSafe = isViewportLandscape ? 16.0 : 54.0;
+    CGFloat bottomSafe = isViewportLandscape ? 16.0 : 45.0;
     _stateBeforeDock = HyperFloatingStateExpanded;
     CGFloat proposedCenterY = self.windowWrapperView.center.y;
     CGFloat resolvedCenterY = [[HyperWindowManager sharedManager] resolveDockedYForWindow:(HyperFloatingWindow *)self.view.window proposedCenterY:proposedCenterY];
     CGRect mini = self.miniFrame;
-    mini.origin.y = MAX(54.0, MIN(resolvedCenterY - 24.0, screenH - 48.0 - 45.0));
+    mini.origin.y = MAX(topSafe, MIN(resolvedCenterY - 24.0, screenH - 48.0 - bottomSafe));
     self.miniFrame = mini;
     HyperFloatingState dockState = (self.windowWrapperView.center.x < screenW * 0.5)
         ? HyperFloatingStateDockedLeft
@@ -2541,8 +2699,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
 - (void)_pillMiniTapped:(id)sender {
     [self _hidePillImmediately];
-    // 缩小至迷你小窗时以当前窗口顶部 Y 坐标为基准，就近靠左/靠右
-    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    CGFloat screenW = [self hyperPhysicalScreenBounds].size.width;
     BOOL isLeft = (self.windowWrapperView.center.x < screenW * 0.5);
     [self _snapToHangUpMiniIsLeft:isLeft keepNearestY:YES];
 }
@@ -2597,14 +2754,29 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 
     if (_currentState == HyperFloatingStateMini) {
-        // 若本次是由“底部上滑”进入迷你小窗，首次点击放大固定使用 0.70 屏宽比例（不沿用上次缩放记录）
+        // 若本次是由“底部上滑”进入迷你小窗，首次点击放大使用标准比例（横屏 App 自动横向展开）
         if (self.useFixedExpandScaleFromBottomGesture) {
             self.useFixedExpandScaleFromBottomGesture = NO;
-            CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
-            CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
-            CGFloat aspect = (screenW > 0.0) ? (screenH / screenW) : 2.16;
-            CGFloat fixedW = screenW * 0.70;
-            CGFloat fixedH = fixedW * aspect;
+            CGRect vp = [self hyperPhysicalScreenBounds];
+            CGFloat screenW = vp.size.width;
+            CGFloat screenH = vp.size.height;
+            BOOL isViewportLandscape = (screenW > screenH);
+            CGFloat topSafe = isViewportLandscape ? 16.0 : 54.0;
+            CGFloat bottomSafe = isViewportLandscape ? 16.0 : 45.0;
+            CGRect logical = [self hyperLogicalScreenBounds];
+            CGFloat portraitAspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
+
+            CGFloat fixedW, fixedH;
+            if ([self isHostedSceneLandscape]) {
+                fixedW = isViewportLandscape ? MIN(screenW * 0.52, 420.0) : (screenW * 0.86);
+                fixedH = MIN(fixedW / portraitAspect, screenH - topSafe - bottomSafe);
+            } else if (isViewportLandscape) {
+                fixedH = MIN(screenH - topSafe - bottomSafe, 320.0);
+                fixedW = fixedH / portraitAspect;
+            } else {
+                fixedW = screenW * 0.70;
+                fixedH = MIN(fixedW * portraitAspect, screenH - topSafe - bottomSafe);
+            }
             CGRect exp = self.expandedFrame;
             exp.size = CGSizeMake(fixedW, fixedH);
             self.expandedFrame = exp;
@@ -2633,9 +2805,16 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 - (void)handlePan:(UIPanGestureRecognizer *)gesture {
     CGPoint translation = [gesture translationInView:self.view];
     CGPoint velocity = [gesture velocityInView:self.view];
-    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
-    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
-    CGFloat aspect = (screenW > 0.0) ? (screenH / screenW) : 2.16;
+    CGRect vp = [self hyperPhysicalScreenBounds];
+    CGFloat screenW = vp.size.width;
+    CGFloat screenH = vp.size.height;
+    BOOL isViewportLandscape = (screenW > screenH);
+    CGFloat topSafe = isViewportLandscape ? 16.0 : 54.0;
+    CGFloat bottomSafe = isViewportLandscape ? 16.0 : 45.0;
+    CGRect logical = [self hyperLogicalScreenBounds];
+    CGFloat portraitAspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
+    CGFloat aspect = [self isHostedSceneLandscape] ? (1.0 / portraitAspect) : portraitAspect;
+    (void)topSafe; (void)bottomSafe;
 
     if (gesture.state == UIGestureRecognizerStateBegan) {
         _panStartFrameOrigin = _windowWrapperView.frame.origin;

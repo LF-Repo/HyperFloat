@@ -62,7 +62,45 @@ static __weak UITouch *g_gesturePrimaryTouch = nil;
 static UIImpactFeedbackGenerator *g_cornerHaptic = nil;
 
 static FBSOrientationObserver *g_hfOrientationObserver = nil;
-static UIInterfaceOrientation g_hfActiveOrientation = UIInterfaceOrientationPortrait;
+UIInterfaceOrientation g_hfActiveOrientation = UIInterfaceOrientationPortrait;
+
+// 将触摸点统一换算到当前视觉屏幕方向坐标系（解决横屏 App 内上滑挂起坐标错位问题）
+static CGPoint HFOrientedPointFromTouch(UITouch *touch, CGSize *outScreenSize) {
+    CGPoint loc = [touch locationInView:nil];
+    CGRect winBounds = touch.window ? touch.window.bounds : [UIScreen mainScreen].bounds;
+    CGFloat w = winBounds.size.width;
+    CGFloat h = winBounds.size.height;
+    if (w <= 0.0 || h <= 0.0) {
+        winBounds = [UIScreen mainScreen].bounds;
+        w = winBounds.size.width;
+        h = winBounds.size.height;
+    }
+
+    // 如果触摸所属窗口本身已旋转为横屏，直接返回其坐标
+    if (w > h) {
+        if (outScreenSize) *outScreenSize = CGSizeMake(w, h);
+        return loc;
+    }
+
+    UIInterfaceOrientation ori = g_hfActiveOrientation;
+    if (ori == UIInterfaceOrientationLandscapeRight) {
+        // 刘海/灵动岛在左：竖屏 (x, y) -> 横屏 (visX = y, visY = w - x)
+        if (outScreenSize) *outScreenSize = CGSizeMake(h, w);
+        return CGPointMake(loc.y, w - loc.x);
+    }
+    if (ori == UIInterfaceOrientationLandscapeLeft) {
+        // 刘海/灵动岛在右：竖屏 (x, y) -> 横屏 (visX = h - y, visY = x)
+        if (outScreenSize) *outScreenSize = CGSizeMake(h, w);
+        return CGPointMake(h - loc.y, loc.x);
+    }
+    if (ori == UIInterfaceOrientationPortraitUpsideDown) {
+        if (outScreenSize) *outScreenSize = CGSizeMake(w, h);
+        return CGPointMake(w - loc.x, h - loc.y);
+    }
+
+    if (outScreenSize) *outScreenSize = CGSizeMake(w, h);
+    return loc;
+}
 
 static BOOL HFIsConcreteOrientation(UIInterfaceOrientation orientation) {
     return orientation == UIInterfaceOrientationPortrait ||
@@ -177,12 +215,13 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
     }
     if (!g_gestureCapturedApp) return;
 
-    CGPoint loc = [touch locationInView:nil];
-    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
-    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    CGSize screenSz = CGSizeZero;
+    CGPoint loc = HFOrientedPointFromTouch(touch, &screenSz);
+    CGFloat screenW = screenSz.width;
+    CGFloat screenH = screenSz.height;
 
     BOOL inCornerX = (loc.x < screenW * 0.35 || loc.x > screenW * 0.65);
-    BOOL inTopY = (loc.y < screenH * 0.25);
+    BOOL inTopY = (loc.y < screenH * 0.28);
 
     if (!g_gestureArmed) {
         if (inCornerX && inTopY) {
@@ -206,7 +245,7 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
             HFLog(@"Corner zone armed (isLeft=%d, loc=(%.1f, %.1f), app=%@)", g_gestureIsLeft, loc.x, loc.y, bid);
         }
     } else {
-        BOOL outOfZone = (loc.y > screenH * 0.32 || (loc.x > screenW * 0.40 && loc.x < screenW * 0.60));
+        BOOL outOfZone = (loc.y > screenH * 0.35 || (loc.x > screenW * 0.40 && loc.x < screenW * 0.60));
         if (outOfZone) {
             g_gestureArmed = NO;
             HFLog(@"Corner zone disarmed (loc=(%.1f, %.1f))", loc.x, loc.y);
@@ -227,7 +266,7 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
 
     BOOL shouldTrigger = (g_gestureEnabled && g_gestureArmed);
     if (shouldTrigger && primary) {
-        g_gestureReleasePoint = [primary locationInView:nil];
+        g_gestureReleasePoint = HFOrientedPointFromTouch(primary, NULL);
     }
 
     id capturedApp = g_gestureCapturedApp;
@@ -492,6 +531,78 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
         return;
     }
     %orig(block);
+}
+
+// 监听托管 App 主动发起的横竖屏旋转请求（例如小窗内点视频播放器的全屏/横屏按钮）
+// 注意：必须在主线程异步延迟一个 runloop 再调用 updateSettingsWithBlock:，绝不可在 clientSettings 事务锁内同步重入！
+- (void)client:(id)client didUpdateClientSettings:(id)clientSettings withDiff:(id)diff transitionContext:(id)context {
+    %orig(client, clientSettings, diff, context);
+    if (!HFIsSceneIdentifierHosted([self identifier]) || !clientSettings) return;
+
+    UIInterfaceOrientation curSettingsOri = UIInterfaceOrientationPortrait;
+    UIInterfaceOrientation clientOri = UIInterfaceOrientationUnknown;
+    UIInterfaceOrientationMask supportedMask = 0;
+
+    @try {
+        id curSettings = [self respondsToSelector:@selector(settings)] ? [self settings] : nil;
+        if (curSettings && [curSettings respondsToSelector:@selector(interfaceOrientation)]) {
+            curSettingsOri = [curSettings interfaceOrientation];
+        }
+        if ([clientSettings respondsToSelector:@selector(interfaceOrientation)]) {
+            clientOri = [clientSettings interfaceOrientation];
+        }
+        if ([clientSettings respondsToSelector:@selector(supportedInterfaceOrientations)]) {
+            supportedMask = [clientSettings supportedInterfaceOrientations];
+        }
+    } @catch (__unused NSException *e) {
+        return;
+    }
+
+    UIInterfaceOrientation targetOri = UIInterfaceOrientationUnknown;
+    if (supportedMask != 0 && curSettingsOri >= 1 && curSettingsOri <= 4) {
+        UIInterfaceOrientationMask curBit = (1UL << curSettingsOri);
+        if ((supportedMask & curBit) == 0) {
+            if (supportedMask & UIInterfaceOrientationMaskLandscapeRight) {
+                targetOri = UIInterfaceOrientationLandscapeRight;
+            } else if (supportedMask & UIInterfaceOrientationMaskLandscapeLeft) {
+                targetOri = UIInterfaceOrientationLandscapeLeft;
+            } else if (supportedMask & UIInterfaceOrientationMaskPortrait) {
+                targetOri = UIInterfaceOrientationPortrait;
+            }
+        }
+    }
+    if (targetOri == UIInterfaceOrientationUnknown &&
+        clientOri >= UIInterfaceOrientationPortrait && clientOri <= UIInterfaceOrientationLandscapeLeft &&
+        clientOri != curSettingsOri) {
+        targetOri = clientOri;
+    }
+
+    if (targetOri == UIInterfaceOrientationUnknown || targetOri == curSettingsOri) return;
+
+    static CFTimeInterval s_lastSceneRotateTs = 0.0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - s_lastSceneRotateTs < 0.35) return;
+    s_lastSceneRotateTs = now;
+
+    __weak FBScene *weakScene = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        FBScene *strongScene = weakScene;
+        if (!strongScene || !HFIsSceneIdentifierHosted([strongScene identifier])) return;
+        if ([strongScene respondsToSelector:@selector(isValid)] && ![strongScene isValid]) return;
+
+        HFLog(@"[SceneRotate] async applying orientation %ld -> %ld for %@",
+              (long)curSettingsOri, (long)targetOri, [strongScene identifier]);
+        @try {
+            [strongScene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+                if ([settings respondsToSelector:@selector(setInterfaceOrientation:)]) {
+                    settings.interfaceOrientation = targetOri;
+                }
+            }];
+            [[HyperWindowManager sharedManager] handleHostedScene:strongScene didChangeOrientation:targetOri];
+        } @catch (NSException *e) {
+            HFLog(@"[SceneRotate] exception: %@", e);
+        }
+    });
 }
 
 %end

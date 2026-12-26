@@ -105,20 +105,20 @@
 
     HyperFloatingWindow *existing = [self windowForBundleID:bid];
     if (existing) {
+        if (g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
+            [existing applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
+        }
         [existing showWithApp:app atPoint:point isLeft:isLeft];
         [self bringWindowToFront:existing];
-        if (_currentOrientation != UIInterfaceOrientationPortrait) {
-            [existing applyInterfaceOrientation:_currentOrientation duration:0.0 force:YES];
-        }
         return existing;
     }
 
     HyperFloatingWindow *window = [self _createNewWindow];
+    if (g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
+        [window applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
+    }
     [window showWithApp:app atPoint:point isLeft:isLeft];
     [self bringWindowToFront:window];
-    if (_currentOrientation != UIInterfaceOrientationPortrait) {
-        [window applyInterfaceOrientation:_currentOrientation duration:0.0 force:YES];
-    }
     return window;
 }
 
@@ -163,19 +163,33 @@
     g_floatingShowTimestamps[bid] = @(CACurrentMediaTime());
 
     HyperFloatingViewController *vc = window.hyperVC;
-    [vc hostApplication:app];
-    if (_currentOrientation != UIInterfaceOrientationPortrait) {
-        [window applyInterfaceOrientation:_currentOrientation duration:0.0 force:YES];
+    if (g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
+        [window applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
     }
+    [vc hostApplication:app];
 
-    // 直接以大窗形态打开，并采用与小窗一致的弹性放大动画（从小尺寸柔和弹开至完整大窗）
-    CGRect bounds = [UIScreen mainScreen].bounds;
+    // 直接以大窗形态打开，并采用与小窗一致的弹性放大动画（自适应横竖屏与横屏 App）
+    CGRect bounds = (window.bounds.size.width > 0.0 && window.bounds.size.height > 0.0) ? window.bounds : [UIScreen mainScreen].bounds;
     CGFloat screenW = bounds.size.width;
     CGFloat screenH = bounds.size.height;
-    CGFloat aspect = (screenW > 0.0) ? (screenH / screenW) : 2.16;
-    CGFloat expW = MIN(screenW * 0.70, screenH * 0.44);
-    CGFloat expH = MIN(expW * aspect, screenH - 90.0);
-    CGRect expFrame = CGRectMake((screenW - expW) * 0.5, MAX(45.0, (screenH - expH) * 0.5), expW, expH);
+    BOOL isViewportLandscape = (screenW > screenH);
+    CGFloat topSafe = isViewportLandscape ? 16.0 : 45.0;
+    CGFloat bottomSafe = isViewportLandscape ? 16.0 : 45.0;
+    CGRect logical = [vc hyperLogicalScreenBounds];
+    CGFloat portraitAspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
+
+    CGFloat expW, expH;
+    if ([vc isHostedSceneLandscape]) {
+        expW = isViewportLandscape ? MIN(screenW * 0.52, 420.0) : (screenW * 0.86);
+        expH = MIN(expW / portraitAspect, screenH - topSafe - bottomSafe);
+    } else if (isViewportLandscape) {
+        expH = MIN(screenH - topSafe - bottomSafe, 320.0);
+        expW = expH / portraitAspect;
+    } else {
+        expW = screenW * 0.70;
+        expH = MIN(expW * portraitAspect, screenH - topSafe - bottomSafe);
+    }
+    CGRect expFrame = CGRectMake((screenW - expW) * 0.5, MAX(topSafe, (screenH - expH) * 0.5), expW, expH);
     vc.expandedFrame = expFrame;
 
     vc.windowWrapperView.transform = CGAffineTransformIdentity;
@@ -237,9 +251,11 @@
 
 - (CGFloat)resolveDockedYForWindow:(HyperFloatingWindow *)targetWindow proposedCenterY:(CGFloat)proposedY {
     CGFloat spacing = 58.0;
-    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
-    CGFloat minY = 54.0 + 26.0;
-    CGFloat maxY = screenH - 45.0 - 26.0;
+    CGFloat screenH = (targetWindow.bounds.size.height > 0.0) ? targetWindow.bounds.size.height : [UIScreen mainScreen].bounds.size.height;
+    CGFloat screenW = (targetWindow.bounds.size.width > 0.0) ? targetWindow.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
+    BOOL isLandscape = (screenW > screenH);
+    CGFloat minY = (isLandscape ? 16.0 : 54.0) + 26.0;
+    CGFloat maxY = screenH - (isLandscape ? 16.0 : 45.0) - 26.0;
 
     NSMutableArray<NSNumber *> *occupiedY = [NSMutableArray array];
     for (HyperFloatingWindow *w in _windows) {
@@ -272,6 +288,17 @@
     for (HyperFloatingWindow *w in [_windows copy]) {
         if (!w || w.isHidden) continue;
         [w applyInterfaceOrientation:orientation duration:duration force:force];
+    }
+}
+
+- (void)handleHostedScene:(id)scene didChangeOrientation:(UIInterfaceOrientation)orientation {
+    if (!scene) return;
+    for (HyperFloatingWindow *w in [_windows copy]) {
+        if (!w || w.isHidden) continue;
+        if (w.hyperVC.hostedFBScene == scene) {
+            [w.hyperVC handleHostedSceneOrientationChanged:orientation];
+            break;
+        }
     }
 }
 

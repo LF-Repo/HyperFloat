@@ -178,6 +178,7 @@ extern NSMutableSet<NSString *> *g_hostedBundleIDs;
 extern NSMutableDictionary<NSString *, NSNumber *> *g_hostedPids;
 extern NSMutableDictionary<NSString *, id> *g_wakeAssertions;
 extern NSMutableDictionary<NSString *, NSNumber *> *g_floatingShowTimestamps;
+extern UIInterfaceOrientation g_hfActiveOrientation;
 
 static inline BOOL HFIsBundleIDHosted(NSString *bundleID) {
     if (!g_forceForegroundEnabled || !bundleID.length || !g_hostedBundleIDs.count) return NO;
@@ -268,6 +269,7 @@ static inline BOOL HFIsPidHosted(pid_t pid) {
 
 @interface UIMutableApplicationSceneClientSettings : NSObject
 @property (nonatomic, assign) UIInterfaceOrientation interfaceOrientation;
+@property (nonatomic, assign) UIInterfaceOrientationMask supportedInterfaceOrientations;
 @property (nonatomic, assign) UIStatusBarStyle statusBarStyle;
 @property (nonatomic, assign) BOOL backgrounded;
 @property (nonatomic, assign) BOOL suspended;
@@ -304,6 +306,8 @@ static inline BOOL HFIsPidHosted(pid_t pid) {
 
 @interface FBScene : NSObject
 @property (nonatomic, readonly, copy) NSString *identifier;
+- (id)settings;
+- (id)clientSettings;
 - (BOOL)isValid;
 - (BOOL)isActive;
 - (BOOL)isForeground;
