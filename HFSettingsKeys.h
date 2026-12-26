@@ -3,7 +3,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 
 // ── 版本与通知 ──
-#define HF_VERSION_STRING               @"1.0.6-Pre34"
+#define HF_VERSION_STRING               @"1.0.6-Pre36"
 #define HF_PREFS_DOMAIN                 @"com.lf.hyperfloat"
 #define HF_PREFS_CHANGED_NOTIFICATION   @"com.lf.hyperfloat/prefsChanged"
 #define HF_OPEN_TEST_WIN_NOTIFICATION   @"com.lf.hyperfloat/openTestWindow"
@@ -18,6 +18,7 @@
 #define HF_KEY_CORNER_RADIUS            @"HFCornerRadius"
 #define HF_KEY_MINI_WINDOW_WIDTH        @"HFMiniWindowWidth"
 #define HF_KEY_BLUR_BACKGROUND          @"HFBlurBackground"
+#define HF_KEY_FREE_RESIZE              @"HFFreeResizeEnabled"
 #define HF_KEY_KEYBOARD_IN_WINDOW       @"keyboardInWindowEnabled"
 
 // ── 手势与触控热区 ──

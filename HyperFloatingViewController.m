@@ -209,6 +209,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         CGFloat targetX = (containerW - pillW) * 0.5;
         self.pillContainer.frame = CGRectMake(targetX, 8.0, pillW, 36.0);
     }
+    [self syncSceneFrame];
 }
 
 - (void)setWindowFocusedForAssertions:(BOOL)focused {
@@ -1696,22 +1697,37 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     if (!self.hostedFBScene) return;
 
     CGSize contentSize = self.contentView.bounds.size;
-    if (contentSize.width == 0.0 || contentSize.height == 0.0) return;
+    if (contentSize.width <= 0.0 || contentSize.height <= 0.0) return;
 
     if (!self.hostedView || self.hostedView.superview != self.contentView) return;
 
-    // 保持 hostedView 自身 bounds 为全屏尺寸，通过 CGAffineTransform 等比缩放至 contentView 尺寸
-    // 这样 App 内部排版及键盘边缘计算都会自然按小窗比例缩放
-    CGRect screenBounds = [UIScreen mainScreen].bounds;
-    self.hostedView.bounds = screenBounds;
-    self.hostedView.center = CGPointMake(contentSize.width * 0.5, contentSize.height * 0.5);
+    if (g_freeResizeEnabled) {
+        // 自由小窗模式：逻辑全屏画布 + 等比 Aspect Fill（MAX）居中裁切，画面不被压扁变形
+        CGRect logicalBounds = [self hyperLogicalScreenBounds];
+        CGFloat canvasW = MAX(1.0, logicalBounds.size.width);
+        CGFloat canvasH = MAX(1.0, logicalBounds.size.height);
+        CGFloat scale = MAX(contentSize.width / canvasW, contentSize.height / canvasH);
 
-    CGFloat scaleX = contentSize.width / screenBounds.size.width;
-    CGFloat scaleY = contentSize.height / screenBounds.size.height;
-    self.hostedView.transform = CGAffineTransformMakeScale(scaleX, scaleY);
-
-    [self.hostedView setNeedsLayout];
-    [self.hostedView layoutIfNeeded];
+        if (!CGSizeEqualToSize(self.hostedView.bounds.size, CGSizeMake(canvasW, canvasH))) {
+            self.hostedView.bounds = CGRectMake(0.0, 0.0, canvasW, canvasH);
+        }
+        CGPoint centerPt = CGPointMake(contentSize.width * 0.5, contentSize.height * 0.5);
+        if (!CGPointEqualToPoint(self.hostedView.center, centerPt)) {
+            self.hostedView.center = centerPt;
+        }
+        CGAffineTransform targetTransform = CGAffineTransformMakeScale(scale, scale);
+        if (!CGAffineTransformEqualToTransform(self.hostedView.transform, targetTransform)) {
+            self.hostedView.transform = targetTransform;
+        }
+    } else {
+        // 锁定屏幕纵横比模式：整屏按比例完整映射
+        CGRect screenBounds = [UIScreen mainScreen].bounds;
+        self.hostedView.bounds = screenBounds;
+        self.hostedView.center = CGPointMake(contentSize.width * 0.5, contentSize.height * 0.5);
+        CGFloat scaleX = contentSize.width / screenBounds.size.width;
+        CGFloat scaleY = contentSize.height / screenBounds.size.height;
+        self.hostedView.transform = CGAffineTransformMakeScale(scaleX, scaleY);
+    }
 
     if (self.isPresenterFallback) {
         [self.hostedView setNeedsDisplay];
@@ -2637,31 +2653,30 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         if (_currentState == HyperFloatingStateExpanded) {
             CGFloat denom = 1.0 + aspect * aspect;
             CGPoint ptInView = _panTouchDownInView;
-
             if (_panMode == HyperPanModeResizeBottomLeft) {
                 [self _cancelCornerArcsTimer];
                 self.bottomLeftArcView.alpha = 1.0;
                 self.bottomRightArcView.alpha = 1.0;
                 _bottomLeftArcLayer.lineWidth = 5.5;
                 [_actionHaptic prepare];
-
-                // 记录初始落指点到锚点（右上角）的对角投影偏移，保证首帧零跳变、1:1 跟手
-                CGFloat dx0 = CGRectGetMaxX(_panStartFrame) - ptInView.x;
-                CGFloat dy0 = ptInView.y - _panStartFrame.origin.y;
-                CGFloat rawW0 = (dx0 + dy0 * aspect) / denom;
-                _resizeStartOffsetW = rawW0 - _panStartFrame.size.width;
+                if (!g_freeResizeEnabled) {
+                    CGFloat dx0 = CGRectGetMaxX(_panStartFrame) - ptInView.x;
+                    CGFloat dy0 = ptInView.y - _panStartFrame.origin.y;
+                    CGFloat rawW0 = (dx0 + dy0 * aspect) / denom;
+                    _resizeStartOffsetW = rawW0 - _panStartFrame.size.width;
+                }
             } else if (_panMode == HyperPanModeResizeBottomRight) {
                 [self _cancelCornerArcsTimer];
                 self.bottomLeftArcView.alpha = 1.0;
                 self.bottomRightArcView.alpha = 1.0;
                 _bottomRightArcLayer.lineWidth = 5.5;
                 [_actionHaptic prepare];
-
-                // 记录初始落指点到锚点（左上角）的对角投影偏移
-                CGFloat dx0 = ptInView.x - _panStartFrame.origin.x;
-                CGFloat dy0 = ptInView.y - _panStartFrame.origin.y;
-                CGFloat rawW0 = (dx0 + dy0 * aspect) / denom;
-                _resizeStartOffsetW = rawW0 - _panStartFrame.size.width;
+                if (!g_freeResizeEnabled) {
+                    CGFloat dx0 = ptInView.x - _panStartFrame.origin.x;
+                    CGFloat dy0 = ptInView.y - _panStartFrame.origin.y;
+                    CGFloat rawW0 = (dx0 + dy0 * aspect) / denom;
+                    _resizeStartOffsetW = rawW0 - _panStartFrame.size.width;
+                }
             } else if (_panMode == HyperPanModeBottomBar) {
                 [_actionHaptic prepare];
                 [UIView animateWithDuration:0.2
@@ -2683,25 +2698,87 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     if (gesture.state == UIGestureRecognizerStateChanged) {
         if (_panMode == HyperPanModeResizeBottomLeft || _panMode == HyperPanModeResizeBottomRight) {
-            // 1:1 真实角点跟手等比缩放（支持缩至 26% 屏宽，低于 36% 屏宽触发半透明白边挂起提示）
-            CGPoint ptInView = [gesture locationInView:self.view];
-            CGFloat denom = 1.0 + aspect * aspect;
-            CGFloat dx = (_panMode == HyperPanModeResizeBottomLeft)
-                ? (CGRectGetMaxX(_panStartFrame) - ptInView.x)
-                : (ptInView.x - _panStartFrame.origin.x);
-            CGFloat dy = ptInView.y - _panStartFrame.origin.y;
-            CGFloat rawW = (dx + dy * aspect) / denom - _resizeStartOffsetW;
+            BOOL isLeftCorner = (_panMode == HyperPanModeResizeBottomLeft);
+            if (!g_freeResizeEnabled) {
+                // 锁定屏幕纵横比 1:1 跟手缩放
+                CGPoint ptInView = [gesture locationInView:self.view];
+                CGFloat denom = 1.0 + aspect * aspect;
+                CGFloat dx = isLeftCorner
+                    ? (CGRectGetMaxX(_panStartFrame) - ptInView.x)
+                    : (ptInView.x - _panStartFrame.origin.x);
+                CGFloat dy = ptInView.y - _panStartFrame.origin.y;
+                CGFloat rawW = (dx + dy * aspect) / denom - _resizeStartOffsetW;
 
-            CGFloat minW = screenW * 0.26;
-            CGFloat maxW = screenW * 0.92;
-            CGFloat newW = MAX(minW, MIN(rawW, maxW));
-            CGFloat newH = newW * aspect;
+                CGFloat minW = screenW * 0.26;
+                CGFloat maxW = screenW * 0.92;
+                CGFloat newW = MAX(minW, MIN(rawW, maxW));
+                CGFloat newH = newW * aspect;
 
-            CGFloat newX = (_panMode == HyperPanModeResizeBottomLeft)
-                ? (CGRectGetMaxX(_panStartFrame) - newW)
-                : _panStartFrame.origin.x;
+                CGFloat newX = isLeftCorner ? (CGRectGetMaxX(_panStartFrame) - newW) : _panStartFrame.origin.x;
+                CGFloat newY = _panStartFrame.origin.y;
+                newX = MAX(8.0, MIN(newX, screenW - newW - 8.0));
+                newY = MAX(45.0, MIN(newY, screenH - newH - 20.0));
+
+                CGRect f = CGRectMake(newX, newY, newW, newH);
+                _windowWrapperView.frame = f;
+                _headerHandleBar.frame = CGRectMake((f.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
+                [self _layoutBottomChromeForFrame:f expanded:YES];
+                [self _updateTouchZonesForSize:f.size expanded:YES];
+                [self syncSceneFrame];
+
+                if (!_hangUpArmed && newW < screenW * 0.36) {
+                    _hangUpArmed = YES;
+                    _hangUpIsLeft = (CGRectGetMidX(f) < screenW * 0.5);
+                    [_actionHaptic impactOccurredWithIntensity:0.85];
+                    [self _setShellOutlineVisible:YES animated:YES];
+                } else if (_hangUpArmed && newW > screenW * 0.38) {
+                    _hangUpArmed = NO;
+                    [self _setShellOutlineVisible:NO animated:YES];
+                } else if (_hangUpArmed) {
+                    _hangUpIsLeft = (CGRectGetMidX(f) < screenW * 0.5);
+                }
+                return;
+            }
+
+            // 自由小窗模式：宽、高独立自由缩放（最小 140×100，最大 96%×92%，超界橡皮筋阻尼）
+            CGFloat rawW = isLeftCorner
+                ? (_panStartFrame.size.width - translation.x)
+                : (_panStartFrame.size.width + translation.x);
+            CGFloat rawH = _panStartFrame.size.height + translation.y;
+
+            CGFloat minW = 140.0;
+            CGFloat minH = 100.0;
+            CGFloat maxW = screenW * 0.96;
+            CGFloat maxH = screenH * 0.92;
+            CGFloat softZone = 48.0;
+            CGFloat softFactor = 0.42;
+            CGFloat hardFactor = 0.14;
+
+            CGFloat (^rubberBand)(CGFloat, CGFloat, CGFloat) = ^CGFloat(CGFloat v, CGFloat lo, CGFloat hi) {
+                if (v < lo) {
+                    CGFloat over = lo - v;
+                    CGFloat applied = (over < softZone) ? over * softFactor : (softZone * softFactor + (over - softZone) * hardFactor);
+                    return MAX(72.0, lo - applied);
+                }
+                if (v > hi) {
+                    CGFloat over = v - hi;
+                    CGFloat applied = (over < softZone) ? over * softFactor : (softZone * softFactor + (over - softZone) * hardFactor);
+                    return hi + applied;
+                }
+                return v;
+            };
+
+            CGFloat newW = rubberBand(rawW, minW, maxW);
+            CGFloat newH = rubberBand(rawH, minH, maxH);
+
+            CGFloat maxAvailW = isLeftCorner ? (CGRectGetMaxX(_panStartFrame) - 4.0) : (screenW - _panStartFrame.origin.x - 4.0);
+            CGFloat maxAvailH = screenH - _panStartFrame.origin.y - 24.0;
+            newW = MIN(newW, MAX(minW, maxAvailW));
+            newH = MIN(newH, MAX(minH, maxAvailH));
+
+            CGFloat newX = isLeftCorner ? (CGRectGetMaxX(_panStartFrame) - newW) : _panStartFrame.origin.x;
             CGFloat newY = _panStartFrame.origin.y;
-            newX = MAX(8.0, MIN(newX, screenW - newW - 8.0));
+            newX = MAX(4.0, MIN(newX, screenW - newW - 4.0));
             newY = MAX(45.0, MIN(newY, screenH - newH - 20.0));
 
             CGRect f = CGRectMake(newX, newY, newW, newH);
@@ -2711,13 +2788,13 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             [self _updateTouchZonesForSize:f.size expanded:YES];
             [self syncSceneFrame];
 
-            // 缩至阈值以下 -> 亮起半透明 PP 手机壳白色描边 + 轻震动；拉回超过 38% 则取消
-            if (!_hangUpArmed && newW < screenW * 0.36) {
+            // 宽与高同时缩过最小阈值的橡皮筋区 -> 亮起 PP 壳白边准备挂起，拉回即取消（避免正常拉扁/拉窄误触）
+            if (!_hangUpArmed && newW < 126.0 && newH < 175.0) {
                 _hangUpArmed = YES;
                 _hangUpIsLeft = (CGRectGetMidX(f) < screenW * 0.5);
                 [_actionHaptic impactOccurredWithIntensity:0.85];
                 [self _setShellOutlineVisible:YES animated:YES];
-            } else if (_hangUpArmed && newW > screenW * 0.38) {
+            } else if (_hangUpArmed && (newW > 134.0 || newH > 190.0)) {
                 _hangUpArmed = NO;
                 [self _setShellOutlineVisible:NO animated:YES];
             } else if (_hangUpArmed) {
@@ -2826,8 +2903,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         return;
     }
 
-    // 处理底部左右角等比缩放松手（若已进入挂起阈值则就近吸附挂起并延长显示白边 4 秒）
+    // 处理底部左右角自由缩放松手（带惯性滑行 + 回弹约束；若已进入挂起阈值则就近吸附挂起）
     if (_panMode == HyperPanModeResizeBottomLeft || _panMode == HyperPanModeResizeBottomRight) {
+        BOOL isLeftCorner = (_panMode == HyperPanModeResizeBottomLeft);
         _bottomLeftArcLayer.lineWidth = 4.0;
         _bottomRightArcLayer.lineWidth = 4.0;
         _panMode = HyperPanModeMove;
@@ -2840,19 +2918,41 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         }
 
         [self _setShellOutlineVisible:NO animated:YES];
-        CGRect finalFrame = _windowWrapperView.frame;
-        CGFloat minStableW = screenW * 0.38;
-        if (finalFrame.size.width < minStableW) {
-            finalFrame.size.width = minStableW;
-            finalFrame.size.height = minStableW * aspect;
+        CGRect finalFrame;
+        if (!g_freeResizeEnabled) {
+            finalFrame = _windowWrapperView.frame;
+            CGFloat minStableW = screenW * 0.38;
+            if (finalFrame.size.width < minStableW) {
+                finalFrame.size.width = minStableW;
+                finalFrame.size.height = minStableW * aspect;
+            }
+            finalFrame.origin.x = MAX(10.0, MIN(finalFrame.origin.x, screenW - finalFrame.size.width - 10.0));
+            finalFrame.origin.y = MAX(45.0, MIN(finalFrame.origin.y, screenH - finalFrame.size.height - 30.0));
+        } else {
+            CGRect cur = _windowWrapperView.frame;
+            CGFloat minW = 140.0;
+            CGFloat minH = 100.0;
+            CGFloat maxW = screenW * 0.96;
+            CGFloat maxH = screenH * 0.92;
+            CGFloat maxAvailW = isLeftCorner ? (CGRectGetMaxX(_panStartFrame) - 8.0) : (screenW - _panStartFrame.origin.x - 8.0);
+            CGFloat maxAvailH = screenH - _panStartFrame.origin.y - 24.0;
+
+            CGFloat inertiaW = cur.size.width + (isLeftCorner ? -velocity.x : velocity.x) * 0.14;
+            CGFloat inertiaH = cur.size.height + velocity.y * 0.14;
+            CGFloat finalW = MAX(minW, MIN(inertiaW, MIN(maxW, MAX(minW, maxAvailW))));
+            CGFloat finalH = MAX(minH, MIN(inertiaH, MIN(maxH, MAX(minH, maxAvailH))));
+
+            CGFloat finalX = isLeftCorner ? (CGRectGetMaxX(_panStartFrame) - finalW) : _panStartFrame.origin.x;
+            CGFloat finalY = _panStartFrame.origin.y;
+            finalX = MAX(8.0, MIN(finalX, screenW - finalW - 8.0));
+            finalY = MAX(45.0, MIN(finalY, screenH - finalH - 24.0));
+            finalFrame = CGRectMake(finalX, finalY, finalW, finalH);
         }
-        finalFrame.origin.x = MAX(10.0, MIN(finalFrame.origin.x, screenW - finalFrame.size.width - 10.0));
-        finalFrame.origin.y = MAX(45.0, MIN(finalFrame.origin.y, screenH - finalFrame.size.height - 30.0));
         self.expandedFrame = finalFrame;
 
-        [UIView animateWithDuration:0.3
+        [UIView animateWithDuration:0.34
                               delay:0.0
-             usingSpringWithDamping:0.9
+             usingSpringWithDamping:0.88
               initialSpringVelocity:0.0
                             options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
                          animations:^{

@@ -26,6 +26,7 @@ BOOL g_iconMenuEnabled = YES;
 CGFloat g_cornerRadius = 28.0;
 CGFloat g_miniWindowWidth = 110.0;
 BOOL g_blurBackgroundEnabled = YES;
+BOOL g_freeResizeEnabled = YES;
 BOOL g_keyboardInWindowEnabled = NO;
 
 BOOL g_sideDockingEnabled = YES;

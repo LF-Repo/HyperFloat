@@ -780,12 +780,17 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     rowBlur[@"hfToggle"] = @([p[HF_KEY_BLUR_BACKGROUND] boolValue]);
     rowBlur[@"hfPrefKey"] = HF_KEY_BLUR_BACKGROUND;
 
+    NSMutableDictionary *rowFreeResize = [HFRow(@"freeResize", @"自由小窗",
+        @"等比居中填充裁切", @"aspectratio", 50, NO, NO) mutableCopy];
+    rowFreeResize[@"hfToggle"] = @([p[HF_KEY_FREE_RESIZE] boolValue]);
+    rowFreeResize[@"hfPrefKey"] = HF_KEY_FREE_RESIZE;
+
     NSMutableDictionary *rowKbd = [HFRow(@"kbdInWindow", @"输入法在小窗内显示",
         @"关闭时使用全屏大尺寸键盘，开启后随小窗缩放", @"keyboard", 50, NO, NO) mutableCopy];
     rowKbd[@"hfToggle"] = @([p[HF_KEY_KEYBOARD_IN_WINDOW] boolValue]);
     rowKbd[@"hfPrefKey"] = HF_KEY_KEYBOARD_IN_WINDOW;
 
-    NSArray *appearance = @[rowCR, rowMW, rowBlur, rowKbd];
+    NSArray *appearance = @[rowCR, rowMW, rowBlur, rowFreeResize, rowKbd];
 
     // ── 手势与触控 ──
     BOOL overlayOn = [p[HF_KEY_SHOW_TOUCH_OVERLAY] boolValue];

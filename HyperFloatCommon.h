@@ -19,6 +19,7 @@ extern BOOL g_iconMenuEnabled;
 extern CGFloat g_cornerRadius;
 extern CGFloat g_miniWindowWidth;
 extern BOOL g_blurBackgroundEnabled;
+extern BOOL g_freeResizeEnabled;
 extern BOOL g_keyboardInWindowEnabled;
 
 extern BOOL g_sideDockingEnabled;
@@ -99,6 +100,7 @@ static inline void HFReloadPreferences(void) {
     g_cornerRadius              = HFPrefFloat(prefs, HF_KEY_CORNER_RADIUS,       28.0, 0.0,  40.0);
     g_miniWindowWidth           = HFPrefFloat(prefs, HF_KEY_MINI_WINDOW_WIDTH,   110.0, 60.0, 200.0);
     g_blurBackgroundEnabled     = HFPrefBool(prefs,  HF_KEY_BLUR_BACKGROUND,     YES);
+    g_freeResizeEnabled         = HFPrefBool(prefs,  HF_KEY_FREE_RESIZE,         YES);
     g_keyboardInWindowEnabled   = HFPrefBool(prefs,  HF_KEY_KEYBOARD_IN_WINDOW,  NO);
 
     g_sideDockingEnabled        = HFPrefBool(prefs,  HF_KEY_SIDE_DOCKING,        YES);

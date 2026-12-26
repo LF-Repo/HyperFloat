@@ -25,6 +25,7 @@ NSDictionary *HFBundleDefaultPreferences(void) {
         HF_KEY_CORNER_RADIUS:        @28,
         HF_KEY_MINI_WINDOW_WIDTH:    @110,
         HF_KEY_BLUR_BACKGROUND:      @YES,
+        HF_KEY_FREE_RESIZE:          @YES,
         HF_KEY_KEYBOARD_IN_WINDOW:   @NO,
 
         HF_KEY_SIDE_DOCKING:         @YES,
