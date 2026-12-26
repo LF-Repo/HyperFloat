@@ -30,6 +30,8 @@ NSDictionary *HFBundleDefaultPreferences(void) {
         HF_KEY_SIDE_DOCKING:         @YES,
         HF_KEY_LONG_PRESS_MENU:      @YES,
         HF_KEY_GESTURE_ENABLED:      @YES,
+        HF_KEY_PILL_BUTTONS_NORMAL:  @[@"dock", @"mini", @"dismiss", @"close", @"fullscreen"],
+        HF_KEY_PILL_BUTTONS_COMPACT: @[@"dock", @"mini", @"close"],
 
         HF_KEY_SHOW_TOUCH_OVERLAY:   @NO,
         HF_KEY_TOP_BAR_INNER:        @24.0,

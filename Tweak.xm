@@ -31,6 +31,8 @@ BOOL g_keyboardInWindowEnabled = NO;
 BOOL g_sideDockingEnabled = YES;
 BOOL g_longPressMenuEnabled = YES;
 BOOL g_gestureEnabled = YES;
+NSArray<NSString *> *g_pillButtonsNormal = nil;
+NSArray<NSString *> *g_pillButtonsCompact = nil;
 
 BOOL g_cameraBackgroundEnabled = YES;
 BOOL g_forceForegroundEnabled = YES;

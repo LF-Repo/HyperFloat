@@ -3,7 +3,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 
 // ── 版本与通知 ──
-#define HF_VERSION_STRING               @"1.0.6-Pre33"
+#define HF_VERSION_STRING               @"1.0.6-Pre34"
 #define HF_PREFS_DOMAIN                 @"com.lf.hyperfloat"
 #define HF_PREFS_CHANGED_NOTIFICATION   @"com.lf.hyperfloat/prefsChanged"
 #define HF_OPEN_TEST_WIN_NOTIFICATION   @"com.lf.hyperfloat/openTestWindow"
@@ -24,6 +24,8 @@
 #define HF_KEY_SIDE_DOCKING             @"HFSideDocking"
 #define HF_KEY_LONG_PRESS_MENU          @"HFLongPressMenu"
 #define HF_KEY_GESTURE_ENABLED          @"HFGestureEnabled"
+#define HF_KEY_PILL_BUTTONS_NORMAL      @"HFPillButtonsNormal"
+#define HF_KEY_PILL_BUTTONS_COMPACT     @"HFPillButtonsCompact"
 
 #define HF_KEY_SHOW_TOUCH_OVERLAY       @"showTouchZoneOverlay"
 #define HF_KEY_TOP_BAR_INNER            @"topBarInnerHeight"

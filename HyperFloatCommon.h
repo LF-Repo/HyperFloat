@@ -24,6 +24,8 @@ extern BOOL g_keyboardInWindowEnabled;
 extern BOOL g_sideDockingEnabled;
 extern BOOL g_longPressMenuEnabled;
 extern BOOL g_gestureEnabled;
+extern NSArray<NSString *> *g_pillButtonsNormal;
+extern NSArray<NSString *> *g_pillButtonsCompact;
 
 extern BOOL g_cameraBackgroundEnabled;
 extern BOOL g_forceForegroundEnabled;
@@ -74,6 +76,18 @@ static inline CGFloat HFPrefFloat(NSDictionary *prefs, NSString *key, CGFloat de
     return MAX(minVal, MIN(f, maxVal));
 }
 
+static inline NSArray<NSString *> *HFPrefStringArray(NSDictionary *prefs, NSString *key, NSArray<NSString *> *defaultVal) {
+    id val = prefs[key];
+    if (![val isKindOfClass:[NSArray class]]) return defaultVal;
+    NSMutableArray<NSString *> *filtered = [NSMutableArray array];
+    for (id item in (NSArray *)val) {
+        if ([item isKindOfClass:[NSString class]] && [(NSString *)item length] > 0) {
+            [filtered addObject:item];
+        }
+    }
+    return filtered;
+}
+
 static inline void HFReloadPreferences(void) {
     NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:HFPreferencesPath()];
 
@@ -90,6 +104,8 @@ static inline void HFReloadPreferences(void) {
     g_sideDockingEnabled        = HFPrefBool(prefs,  HF_KEY_SIDE_DOCKING,        YES);
     g_longPressMenuEnabled      = HFPrefBool(prefs,  HF_KEY_LONG_PRESS_MENU,     YES);
     g_gestureEnabled            = HFPrefBool(prefs,  HF_KEY_GESTURE_ENABLED,     YES);
+    g_pillButtonsNormal         = HFPrefStringArray(prefs, HF_KEY_PILL_BUTTONS_NORMAL,  @[@"dock", @"mini", @"dismiss", @"close", @"fullscreen"]);
+    g_pillButtonsCompact        = HFPrefStringArray(prefs, HF_KEY_PILL_BUTTONS_COMPACT, @[@"dock", @"mini", @"close"]);
 
     g_cameraBackgroundEnabled   = HFPrefBool(prefs,  HF_KEY_CAMERA_BACKGROUND,   YES);
     g_forceForegroundEnabled    = HFPrefBool(prefs,  HF_KEY_FORCE_FOREGROUND,    YES);

@@ -43,14 +43,16 @@
 @property (nonatomic, strong) UIView *leftDragEdge;
 @property (nonatomic, strong) UIView *rightDragEdge;
 
-// 顶部小胶囊菜单（3 按钮：靠边、小窗、关闭；点击小窗任意处直接收回）
+// 顶部小胶囊菜单（支持默认/较小窗口两档自定义按钮与顺序）
 @property (nonatomic, strong) UIView *pillDismissOverlay;
 @property (nonatomic, strong) UIView *pillContainer;
 @property (nonatomic, strong) UIVisualEffectView *pillBlurView;
 @property (nonatomic, strong) UIStackView *pillStackView;
 @property (nonatomic, strong) UIButton *pillDockBtn;
 @property (nonatomic, strong) UIButton *pillMiniBtn;
+@property (nonatomic, strong) UIButton *pillDismissBtn;
 @property (nonatomic, strong) UIButton *pillCloseOnlyBtn;
+@property (nonatomic, strong) UIButton *pillFullscreenBtn;
 @property (nonatomic, assign) BOOL isPillVisible;
 
 // 底部小米风格控制条与左右圆弧缩放手柄（仅大窗态显示，底角白线 4 秒无操作自动隐藏）
@@ -78,6 +80,7 @@
 - (void)setWindowFocusedForAssertions:(BOOL)focused;
 - (void)syncSceneFrame;
 - (void)wakeCornerArcs;
+- (void)hidePillForBottomInteraction;
 - (void)showShellOutlineForAutoHide;
 - (void)dismissWithShrinkAnimation;
 - (void)hideForLockScreen;

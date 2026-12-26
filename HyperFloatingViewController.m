@@ -203,6 +203,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     if (self.pillDockBtn) {
         self.pillDockBtn.hidden = !g_sideDockingEnabled;
     }
+    if (_isPillVisible) {
+        CGFloat containerW = self.containerBlurView.bounds.size.width;
+        CGFloat pillW = [self _rebuildPillButtonsForWidth:containerW];
+        CGFloat targetX = (containerW - pillW) * 0.5;
+        self.pillContainer.frame = CGRectMake(targetX, 8.0, pillW, 36.0);
+    }
 }
 
 - (void)setWindowFocusedForAssertions:(BOOL)focused {
@@ -504,15 +510,21 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
  * 统一更新 4 个真实触控热区视图（它们本身既是实际接管手势的 View，开启红框时也直接染红，100% 物理一致）
  */
 - (void)_updateTouchZonesForSize:(CGSize)sz expanded:(BOOL)expanded {
-    BOOL active = (expanded && !_isPillVisible && sz.width > 10.0 && sz.height > 10.0);
-    _topTouchOverlay.hidden = !active;
-    _bottomTouchOverlay.hidden = !active;
-    _bottomLeftCornerOverlay.hidden = !active;
-    _bottomRightCornerOverlay.hidden = !active;
+    BOOL expandedActive = (expanded && sz.width > 10.0 && sz.height > 10.0);
+    // 顶部横条仅在药丸未展开时激活；底部三控（底条与左右底角）即使药丸展开也常驻最上层，保证随时一拖即响应
+    _topTouchOverlay.hidden = (!expandedActive || _isPillVisible);
+    _bottomTouchOverlay.hidden = !expandedActive;
+    _bottomLeftCornerOverlay.hidden = !expandedActive;
+    _bottomRightCornerOverlay.hidden = !expandedActive;
     _leftDragEdge.frame = CGRectZero;
     _rightDragEdge.frame = CGRectZero;
 
-    if (!active) return;
+    if (!expandedActive) return;
+
+    [_windowWrapperView bringSubviewToFront:_topTouchOverlay];
+    [_windowWrapperView bringSubviewToFront:_bottomTouchOverlay];
+    [_windowWrapperView bringSubviewToFront:_bottomLeftCornerOverlay];
+    [_windowWrapperView bringSubviewToFront:_bottomRightCornerOverlay];
 
     CGFloat topInH    = g_topBarInnerHeight;
     CGFloat topOutH   = g_topBarOuterHeight;
@@ -760,12 +772,14 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _pillBlurView.layer.borderWidth = 0.5;
     [_pillContainer addSubview:_pillBlurView];
 
-    _pillDockBtn = [self _makePillButtonWithSymbol:@"arrow.left.and.right" action:@selector(_pillDockTapped:) label:@"靠边"];
-    _pillMiniBtn = [self _makePillButtonWithSymbol:@"arrow.down" action:@selector(_pillMiniTapped:) label:@"小窗"];
-    _pillCloseOnlyBtn = [self _makePillButtonWithSymbol:@"xmark" action:@selector(_pillCloseOnlyTapped:) label:@"关闭"];
+    _pillDockBtn       = [self _makePillButtonWithSymbol:@"arrow.left.and.right" action:@selector(_pillDockTapped:)      label:@"靠边"];
+    _pillMiniBtn       = [self _makePillButtonWithSymbol:@"arrow.down"           action:@selector(_pillMiniTapped:)      label:@"小窗"];
+    _pillDismissBtn    = [self _makePillButtonWithSymbol:@"chevron.up"           action:@selector(_pillDismissTapped:)   label:@"收起"];
+    _pillCloseOnlyBtn  = [self _makePillButtonWithSymbol:@"xmark"                action:@selector(_pillCloseOnlyTapped:) label:@"关闭"];
+    _pillFullscreenBtn = [self _makePillButtonWithSymbol:@"arrow.uturn.left"     action:@selector(_pillCloseTapped:)     label:@"全屏"];
 
     _pillStackView = [[UIStackView alloc] initWithArrangedSubviews:@[
-        _pillDockBtn, _pillMiniBtn, _pillCloseOnlyBtn
+        _pillDockBtn, _pillMiniBtn, _pillDismissBtn, _pillCloseOnlyBtn, _pillFullscreenBtn
     ]];
     _pillStackView.axis = UILayoutConstraintAxisHorizontal;
     _pillStackView.distribution = UIStackViewDistributionEqualSpacing;
@@ -830,23 +844,26 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 
     if (gestureRecognizer == _panGesture) {
-        if (_isPillVisible) {
-            _pendingPanMode = HyperPanModeNone;
-            return NO;
-        }
-        // 直接按命中的真实热区视图锁定模式，100% 与红框一致，绝无偏移或虚假热区
+        // 底部三控优先于小药丸：即使药丸正在展开，触碰左下角/右下角/底条时立即收起药丸并直接跟手拖动
         _panTouchDownInView = ptInSelf;
         if (v == _bottomLeftCornerOverlay) {
+            if (_isPillVisible) [self hidePillForBottomInteraction];
             _pendingPanMode = HyperPanModeResizeBottomLeft;
             return YES;
         }
         if (v == _bottomRightCornerOverlay) {
+            if (_isPillVisible) [self hidePillForBottomInteraction];
             _pendingPanMode = HyperPanModeResizeBottomRight;
             return YES;
         }
         if (v == _bottomTouchOverlay) {
+            if (_isPillVisible) [self hidePillForBottomInteraction];
             _pendingPanMode = HyperPanModeBottomBar;
             return YES;
+        }
+        if (_isPillVisible) {
+            _pendingPanMode = HyperPanModeNone;
+            return NO;
         }
         if (v == _topTouchOverlay) {
             _pendingPanMode = HyperPanModeMove;
@@ -1938,12 +1955,69 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     return btn;
 }
 
+- (UIButton *)_pillButtonForKey:(NSString *)key {
+    if ([key isEqualToString:@"dock"])       return _pillDockBtn;
+    if ([key isEqualToString:@"mini"])       return _pillMiniBtn;
+    if ([key isEqualToString:@"dismiss"])    return _pillDismissBtn;
+    if ([key isEqualToString:@"close"])      return _pillCloseOnlyBtn;
+    if ([key isEqualToString:@"fullscreen"]) return _pillFullscreenBtn;
+    return nil;
+}
+
+- (CGFloat)_rebuildPillButtonsForWidth:(CGFloat)containerW {
+    NSArray<NSString *> *normalKeys = (g_pillButtonsNormal.count > 0)
+        ? g_pillButtonsNormal : @[@"dock", @"mini", @"dismiss", @"close", @"fullscreen"];
+    NSArray<NSString *> *compactKeys = (g_pillButtonsCompact.count > 0)
+        ? g_pillButtonsCompact : @[@"dock", @"mini", @"close"];
+
+    CGFloat neededNormalW = normalKeys.count * 30.0 + MAX(0, (NSInteger)normalKeys.count - 1) * 14.0 + 28.0;
+    BOOL useCompact = (containerW < 236.0 || neededNormalW > (containerW - 16.0));
+    NSArray<NSString *> *activeKeys = useCompact ? compactKeys : normalKeys;
+
+    for (UIView *sub in [_pillStackView.arrangedSubviews copy]) {
+        [_pillStackView removeArrangedSubview:sub];
+        [sub removeFromSuperview];
+    }
+
+    NSInteger visibleCount = 0;
+    for (NSString *key in activeKeys) {
+        if ([key isEqualToString:@"dock"] && !g_sideDockingEnabled) continue;
+        UIButton *btn = [self _pillButtonForKey:key];
+        if (btn) {
+            btn.hidden = NO;
+            [_pillStackView addArrangedSubview:btn];
+            visibleCount++;
+        }
+    }
+    if (visibleCount == 0 && _pillCloseOnlyBtn) {
+        _pillCloseOnlyBtn.hidden = NO;
+        [_pillStackView addArrangedSubview:_pillCloseOnlyBtn];
+        visibleCount = 1;
+    }
+
+    CGFloat idealW = visibleCount * 30.0 + MAX(0, visibleCount - 1) * 14.0 + 28.0;
+    return MIN(MAX(68.0, containerW - 16.0), MAX(68.0, idealW));
+}
+
+- (void)_pillDismissTapped:(id)sender {
+    (void)sender;
+    [self _hidePill];
+}
+
+- (void)hidePillForBottomInteraction {
+    [self _hidePill];
+}
+
 - (void)_showPill {
     if (_isPillVisible) return;
     _isPillVisible = YES;
 
     [_pillContainer.layer removeAllAnimations];
     [_headerHandleBar.layer removeAllAnimations];
+
+    CGFloat containerW = self.containerBlurView.bounds.size.width;
+    CGFloat pillW = [self _rebuildPillButtonsForWidth:containerW];
+    [self _updateAdaptiveChromeAppearance];
 
     _pillDismissOverlay.hidden = NO;
     [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:(_currentState == HyperFloatingStateExpanded)];
@@ -1955,8 +2029,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _headerHandleBar.alpha = 1.0;
     _headerHandleBar.transform = CGAffineTransformIdentity;
 
-    CGFloat pillW = 164.0;
-    CGFloat targetX = (self.containerBlurView.bounds.size.width - pillW) * 0.5;
+    CGFloat targetX = (containerW - pillW) * 0.5;
     CGRect targetPillFrame = CGRectMake(targetX, 8.0, pillW, 36.0);
 
     [UIView animateWithDuration:0.48

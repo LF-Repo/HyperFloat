@@ -48,11 +48,14 @@ static BOOL HFValidOrientation(UIInterfaceOrientation orientation) {
 
     UIView *hitView = [super hitTest:point withEvent:event];
 
-    if (vc.currentState == HyperFloatingStateExpanded && !vc.isPillVisible) {
+    if (vc.currentState == HyperFloatingStateExpanded) {
+        // 底部三控（左下角、右下角、底部横条）层级高于顶部小药丸：
+        // 即使小药丸处于展开态，触碰它们也会立刻收起药丸并直接接管本次拖动，无需抬手重按
         if (!vc.bottomLeftCornerOverlay.hidden) {
             CGPoint ptLeft = [vc.bottomLeftCornerOverlay convertPoint:point fromView:self];
             if ([vc.bottomLeftCornerOverlay pointInside:ptLeft withEvent:event]) {
                 [self _bringToFrontIfNeeded];
+                if (vc.isPillVisible) [vc hidePillForBottomInteraction];
                 [vc wakeCornerArcs];
                 return vc.bottomLeftCornerOverlay;
             }
@@ -61,6 +64,7 @@ static BOOL HFValidOrientation(UIInterfaceOrientation orientation) {
             CGPoint ptRight = [vc.bottomRightCornerOverlay convertPoint:point fromView:self];
             if ([vc.bottomRightCornerOverlay pointInside:ptRight withEvent:event]) {
                 [self _bringToFrontIfNeeded];
+                if (vc.isPillVisible) [vc hidePillForBottomInteraction];
                 [vc wakeCornerArcs];
                 return vc.bottomRightCornerOverlay;
             }
@@ -68,9 +72,10 @@ static BOOL HFValidOrientation(UIInterfaceOrientation orientation) {
         CGPoint ptInWrapper = [vc.windowWrapperView convertPoint:point fromView:self];
         if (!vc.bottomTouchOverlay.hidden && CGRectContainsPoint(vc.bottomTouchOverlay.frame, ptInWrapper)) {
             [self _bringToFrontIfNeeded];
+            if (vc.isPillVisible) [vc hidePillForBottomInteraction];
             return vc.bottomTouchOverlay;
         }
-        if (!vc.topTouchOverlay.hidden && CGRectContainsPoint(vc.topTouchOverlay.frame, ptInWrapper)) {
+        if (!vc.isPillVisible && !vc.topTouchOverlay.hidden && CGRectContainsPoint(vc.topTouchOverlay.frame, ptInWrapper)) {
             [self _bringToFrontIfNeeded];
             return vc.topTouchOverlay;
         }

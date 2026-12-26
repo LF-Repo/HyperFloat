@@ -496,6 +496,195 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
 @end
 
 // ═══════════════════════════════════════════════════════════════
+// 子页面 3: 顶部小药丸编辑（默认窗口 / 较小窗口 两档独立配置与拖拽排序）
+// ═══════════════════════════════════════════════════════════════
+
+@interface HFPillEditorController : UIViewController <UITableViewDelegate, UITableViewDataSource>
+@property (nonatomic, strong) UISegmentedControl *tierSegment;
+@property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) NSMutableArray<NSString *> *enabledItems;
+@property (nonatomic, strong) NSMutableArray<NSString *> *disabledItems;
+@end
+
+@implementation HFPillEditorController
+
++ (NSArray<NSString *> *)allPillItemIDs {
+    return @[@"dock", @"mini", @"dismiss", @"close", @"fullscreen"];
+}
+
++ (NSDictionary<NSString *, NSDictionary *> *)pillItemMeta {
+    return @{
+        @"dock":       @{@"title": @"靠边收起", @"symbol": @"arrow.left.and.right"},
+        @"mini":       @{@"title": @"切换迷你小窗", @"symbol": @"arrow.down"},
+        @"dismiss":    @{@"title": @"收起小药丸", @"symbol": @"chevron.up"},
+        @"close":      @{@"title": @"关闭浮窗", @"symbol": @"xmark"},
+        @"fullscreen": @{@"title": @"切回全屏", @"symbol": @"arrow.uturn.left"},
+    };
+}
+
+- (NSString *)currentPrefKey {
+    return (self.tierSegment.selectedSegmentIndex == 0) ? HF_KEY_PILL_BUTTONS_NORMAL : HF_KEY_PILL_BUTTONS_COMPACT;
+}
+
+- (NSArray<NSString *> *)defaultItemsForCurrentTier {
+    return (self.tierSegment.selectedSegmentIndex == 0)
+        ? @[@"dock", @"mini", @"dismiss", @"close", @"fullscreen"]
+        : @[@"dock", @"mini", @"close"];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"顶部小药丸编辑";
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"默认" style:UIBarButtonItemStylePlain
+        target:self action:@selector(resetCurrentTier)];
+
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, CGRectGetWidth(self.view.bounds), 56)];
+    header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    self.tierSegment = [[UISegmentedControl alloc] initWithItems:@[@"默认窗口", @"较小窗口"]];
+    self.tierSegment.selectedSegmentIndex = 0;
+    self.tierSegment.frame = CGRectMake(16, 12, CGRectGetWidth(self.view.bounds) - 32, 32);
+    self.tierSegment.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [self.tierSegment addTarget:self action:@selector(tierChanged:) forControlEvents:UIControlEventValueChanged];
+    [header addSubview:self.tierSegment];
+
+    self.tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
+    self.tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.tableView.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.tableView.delegate = self;
+    self.tableView.dataSource = self;
+    self.tableView.tableHeaderView = header;
+    [self.tableView setEditing:YES animated:NO];
+    [self.view addSubview:self.tableView];
+
+    [self reloadTierData];
+}
+
+- (void)tierChanged:(UISegmentedControl *)sender {
+    (void)sender;
+    [self reloadTierData];
+}
+
+- (void)reloadTierData {
+    NSDictionary *prefs = HFBundleReadPreferences();
+    NSArray *saved = prefs[[self currentPrefKey]];
+    if (![saved isKindOfClass:[NSArray class]] || saved.count == 0) {
+        saved = [self defaultItemsForCurrentTier];
+    }
+    NSArray<NSString *> *allIDs = [HFPillEditorController allPillItemIDs];
+    self.enabledItems = [NSMutableArray array];
+    for (id item in saved) {
+        if ([item isKindOfClass:[NSString class]] && [allIDs containsObject:item] && ![self.enabledItems containsObject:item]) {
+            [self.enabledItems addObject:item];
+        }
+    }
+    self.disabledItems = [NSMutableArray array];
+    for (NSString *item in allIDs) {
+        if (![self.enabledItems containsObject:item]) {
+            [self.disabledItems addObject:item];
+        }
+    }
+    [self.tableView reloadData];
+}
+
+- (void)saveCurrentTier {
+    HFBundleWritePreference([self currentPrefKey], [self.enabledItems copy]);
+}
+
+- (void)resetCurrentTier {
+    HFBundleWritePreference([self currentPrefKey], [self defaultItemsForCurrentTier]);
+    [self reloadTierData];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { (void)tv; return 2; }
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    (void)tv;
+    return (section == 0) ? self.enabledItems.count : self.disabledItems.count;
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
+    (void)tv;
+    return (section == 0) ? @"已显示按钮（按住右侧拖动排序）" : @"可添加按钮";
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
+    (void)tv;
+    if (section == 1) {
+        return @"窗口缩小到较窄尺寸时将自动切换为「较小窗口」档位；两档均可自由增删与调整顺序，实时生效。";
+    }
+    return nil;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"HFPillItemCell"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"HFPillItemCell"];
+    }
+    NSString *itemID = (ip.section == 0) ? self.enabledItems[ip.row] : self.disabledItems[ip.row];
+    NSDictionary *meta = [HFPillEditorController pillItemMeta][itemID];
+    cell.textLabel.text = meta[@"title"] ?: itemID;
+    cell.textLabel.font = [UIFont systemFontOfSize:15];
+    cell.imageView.image = [UIImage systemImageNamed:meta[@"symbol"] ?: @"circle"];
+    cell.imageView.tintColor = HFBlue();
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    return cell;
+}
+
+- (UITableViewCellEditingStyle)tableView:(UITableView *)tv editingStyleForRowAtIndexPath:(NSIndexPath *)ip {
+    (void)tv;
+    if (ip.section == 0) {
+        return (self.enabledItems.count > 1) ? UITableViewCellEditingStyleDelete : UITableViewCellEditingStyleNone;
+    }
+    return UITableViewCellEditingStyleInsert;
+}
+
+- (BOOL)tableView:(UITableView *)tv shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)ip {
+    (void)tv; (void)ip; return YES;
+}
+
+- (BOOL)tableView:(UITableView *)tv canMoveRowAtIndexPath:(NSIndexPath *)ip {
+    (void)tv;
+    return (ip.section == 0);
+}
+
+- (NSIndexPath *)tableView:(UITableView *)tv targetIndexPathForMoveFromRowAtIndexPath:(NSIndexPath *)src toProposedIndexPath:(NSIndexPath *)dst {
+    (void)tv; (void)src;
+    if (dst.section != 0) {
+        return [NSIndexPath indexPathForRow:MAX(0, (NSInteger)self.enabledItems.count - 1) inSection:0];
+    }
+    return dst;
+}
+
+- (void)tableView:(UITableView *)tv moveRowAtIndexPath:(NSIndexPath *)src toIndexPath:(NSIndexPath *)dst {
+    (void)tv;
+    if (src.section != 0 || dst.section != 0 || src.row == dst.row) return;
+    NSString *item = self.enabledItems[src.row];
+    [self.enabledItems removeObjectAtIndex:src.row];
+    [self.enabledItems insertObject:item atIndex:dst.row];
+    [self saveCurrentTier];
+}
+
+- (void)tableView:(UITableView *)tv commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)ip {
+    if (style == UITableViewCellEditingStyleDelete && ip.section == 0 && self.enabledItems.count > 1) {
+        NSString *item = self.enabledItems[ip.row];
+        [self.enabledItems removeObjectAtIndex:ip.row];
+        [self.disabledItems addObject:item];
+        [self saveCurrentTier];
+        [tv reloadData];
+    } else if (style == UITableViewCellEditingStyleInsert && ip.section == 1) {
+        NSString *item = self.disabledItems[ip.row];
+        [self.disabledItems removeObjectAtIndex:ip.row];
+        [self.enabledItems addObject:item];
+        [self saveCurrentTier];
+        [tv reloadData];
+    }
+}
+
+@end
+
+// ═══════════════════════════════════════════════════════════════
 // HFSettingsController — 主设置页
 // ═══════════════════════════════════════════════════════════════
 
@@ -604,6 +793,12 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
         @"调节顶部/底部/底角热区并支持 1:1 红框测试", @"slider.horizontal.3", 52, NO, YES) mutableCopy];
     rowTouchZones[@"value"] = overlayOn ? @"红框开" : @"";
 
+    NSArray *normalPill = [p[HF_KEY_PILL_BUTTONS_NORMAL] isKindOfClass:[NSArray class]] ? p[HF_KEY_PILL_BUTTONS_NORMAL] : @[@"dock", @"mini", @"dismiss", @"close", @"fullscreen"];
+    NSArray *compactPill = [p[HF_KEY_PILL_BUTTONS_COMPACT] isKindOfClass:[NSArray class]] ? p[HF_KEY_PILL_BUTTONS_COMPACT] : @[@"dock", @"mini", @"close"];
+    NSMutableDictionary *rowPillEditor = [HFRow(@"pillEditor", @"顶部小药丸编辑",
+        @"自定义默认窗口与较小窗口的按钮及顺序", @"capsule.portrait", 52, NO, YES) mutableCopy];
+    rowPillEditor[@"value"] = [NSString stringWithFormat:@"%lu / %lu", (unsigned long)normalPill.count, (unsigned long)compactPill.count];
+
     NSMutableDictionary *rowSide = [HFRow(@"sideDocking", @"侧边吸附",
         nil, @"arrow.left.and.right.square", 44, NO, NO) mutableCopy];
     rowSide[@"hfToggle"] = @([p[HF_KEY_SIDE_DOCKING] boolValue]);
@@ -619,7 +814,7 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     rowGesture[@"hfToggle"] = @([p[HF_KEY_GESTURE_ENABLED] boolValue]);
     rowGesture[@"hfPrefKey"] = HF_KEY_GESTURE_ENABLED;
 
-    NSArray *gestures = @[rowTouchZones, rowSide, rowMenu, rowGesture];
+    NSArray *gestures = @[rowTouchZones, rowPillEditor, rowSide, rowMenu, rowGesture];
 
     // ── 兼容性 ──
     NSMutableDictionary *rowCam = [HFRow(@"cameraBg", @"相机后台兼容",
@@ -714,6 +909,9 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
             fallback:110];
     } else if ([idf isEqual:@"touchZones"]) {
         HFTouchZoneSettingsController *vc = [HFTouchZoneSettingsController new];
+        [HFNavCtrl(self) pushViewController:vc animated:YES];
+    } else if ([idf isEqual:@"pillEditor"]) {
+        HFPillEditorController *vc = [HFPillEditorController new];
         [HFNavCtrl(self) pushViewController:vc animated:YES];
     } else if ([idf isEqual:@"copyLogDir"]) {
         NSString *dir = HFBundleLogDirectoryPath();
