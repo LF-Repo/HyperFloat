@@ -1,0 +1,28 @@
+#import <UIKit/UIKit.h>
+
+@class HyperFloatingWindow;
+
+@interface HyperWindowManager : NSObject
+
++ (instancetype)sharedManager;
+
+- (NSArray<HyperFloatingWindow *> *)windows;
+- (BOOL)hasVisibleWindows;
+- (BOOL)isHostingBundleID:(NSString *)bundleID;
+- (HyperFloatingWindow *)windowForBundleID:(NSString *)bundleID;
+
+- (HyperFloatingWindow *)showWindowForApp:(id)app atPoint:(CGPoint)point isLeft:(BOOL)isLeft;
+- (HyperFloatingWindow *)showMiniWindowForApp:(id)app;
+- (HyperFloatingWindow *)showMaxWindowForApp:(id)app;
+- (HyperFloatingWindow *)showBlankTestWindow;
+
+- (void)removeWindow:(HyperFloatingWindow *)window;
+- (void)bringWindowToFront:(HyperFloatingWindow *)window;
+- (CGFloat)resolveDockedYForWindow:(HyperFloatingWindow *)targetWindow proposedCenterY:(CGFloat)proposedY;
+
+- (void)applyInterfaceOrientation:(UIInterfaceOrientation)orientation duration:(NSTimeInterval)duration force:(BOOL)force;
+- (void)hideAllForLockScreen;
+- (void)restoreAllAfterUnlock;
+- (void)handleFrontDisplayDidChangeToBundleID:(NSString *)bundleID;
+
+@end

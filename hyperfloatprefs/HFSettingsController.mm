@@ -1,0 +1,788 @@
+#import "HFSettingsController.h"
+#import "HFPreferences.h"
+#import "../HFSettingsKeys.h"
+#import <Preferences/PSViewController.h>
+#import <objc/runtime.h>
+#include <roothide.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
+
+static inline UINavigationItem *HFNavItem(HFSettingsController *vc) {
+    return vc.navigationOwner ? vc.navigationOwner.navigationItem : vc.navigationItem;
+}
+static inline UINavigationController *HFNavCtrl(HFSettingsController *vc) {
+    return vc.navigationOwner ? vc.navigationOwner.navigationController : vc.navigationController;
+}
+
+// ── 蓝调 (HyperOS 蓝) ──
+static UIColor *HFBlue(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        return tc.userInterfaceStyle == UIUserInterfaceStyleDark
+            ? [UIColor colorWithRed:0.20 green:0.60 blue:1.00 alpha:1.0]
+            : [UIColor colorWithRed:0.12 green:0.48 blue:0.95 alpha:1.0];
+    }];
+}
+
+static NSString *HFTitleForSettings(void) { return @"HyperFloat"; }
+
+// ═══════════════════════════════════════════════════════════════
+// HFAboutHeaderView — 列表顶部主标识（透明背景 + 居中大字，HyperCeiler 风格）
+// ═══════════════════════════════════════════════════════════════
+
+@interface HFAboutHeaderView : UIView
+@end
+
+@implementation HFAboutHeaderView {
+    UILabel *_titleLabel;
+    UILabel *_subtitleLabel;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return self;
+    self.backgroundColor = UIColor.clearColor;
+
+    _titleLabel = [UILabel new];
+    _titleLabel.font = [UIFont systemFontOfSize:30 weight:UIFontWeightBold];
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    NSMutableAttributedString *title = [[NSMutableAttributedString alloc]
+        initWithString:@"HyperFloat" attributes:@{NSForegroundColorAttributeName: UIColor.labelColor}];
+    [title addAttribute:NSForegroundColorAttributeName value:HFBlue()
+        range:NSMakeRange(5, 5)];
+    _titleLabel.attributedText = title;
+    [self addSubview:_titleLabel];
+
+    _subtitleLabel = [UILabel new];
+    _subtitleLabel.text = [NSString stringWithFormat:@"v%@", HF_VERSION_STRING];
+    _subtitleLabel.font = [UIFont systemFontOfSize:14];
+    _subtitleLabel.textColor = UIColor.secondaryLabelColor;
+    _subtitleLabel.textAlignment = NSTextAlignmentCenter;
+    [self addSubview:_subtitleLabel];
+
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat titleH = 36, subH = 20;
+    _titleLabel.frame = CGRectMake(0, 22, CGRectGetWidth(self.bounds), titleH);
+    _subtitleLabel.frame = CGRectMake(0, CGRectGetMaxY(_titleLabel.frame) + 2,
+        CGRectGetWidth(self.bounds), subH);
+}
+@end
+
+// ═══════════════════════════════════════════════════════════════
+// HFSettingsCell（支持图标、开关、右侧数值、箭头、勾选及内联滑块）
+// ═══════════════════════════════════════════════════════════════
+
+@implementation HFSettingsCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier {
+    self = [super initWithStyle:UITableViewCellStyleDefault reuseIdentifier:identifier];
+    if (!self) return self;
+    self.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    self.hfNameLabel = [UILabel new];
+    self.hfNameLabel.font = [UIFont systemFontOfSize:14];
+    self.hfNameLabel.adjustsFontForContentSizeCategory = NO;
+    self.hfSubtitleLabel = [UILabel new];
+    self.hfSubtitleLabel.font = [UIFont systemFontOfSize:11];
+    self.hfSubtitleLabel.textColor = UIColor.secondaryLabelColor;
+    self.hfSubtitleLabel.numberOfLines = 0;
+    self.hfValueLabel = [UILabel new];
+    self.hfValueLabel.font = [UIFont systemFontOfSize:14];
+    self.hfValueLabel.textColor = UIColor.secondaryLabelColor;
+    self.hfValueLabel.textAlignment = NSTextAlignmentRight;
+    self.hfSymbolView = [UIImageView new];
+    self.hfSymbolView.tintColor = HFBlue();
+    self.hfSymbolView.contentMode = UIViewContentModeCenter;
+    self.hfDisclosureView = [UIImageView new];
+    self.hfDisclosureView.contentMode = UIViewContentModeScaleAspectFit;
+    self.hfSeparator = [UIView new];
+    self.hfSeparator.backgroundColor = UIColor.separatorColor;
+    for (UIView *v in @[self.hfSymbolView, self.hfNameLabel, self.hfSubtitleLabel,
+                         self.hfValueLabel, self.hfDisclosureView, self.hfSeparator])
+        [self.contentView addSubview:v];
+    self.selectedBackgroundView = [UIView new];
+    self.selectedBackgroundView.backgroundColor = UIColor.tertiarySystemGroupedBackgroundColor;
+    return self;
+}
+
+- (void)setFrame:(CGRect)frame {
+    if (frame.origin.x < 15.5 && frame.size.width > 100) {
+        frame.origin.x += 16;
+        frame.size.width -= 32;
+    }
+    [super setFrame:frame];
+}
+
+- (void)hf_setName:(NSString *)name subtitle:(NSString *)subtitle symbol:(NSString *)symbol {
+    self.hfNameLabel.text = name;
+    self.hfSubtitleLabel.text = subtitle;
+    self.hfHasSymbol = symbol.length > 0;
+    self.hfSymbolView.image = symbol.length
+        ? [UIImage systemImageNamed:symbol withConfiguration:
+            [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightRegular]]
+        : nil;
+    self.hfSymbolView.hidden = !self.hfHasSymbol;
+    self.hfSubtitleLabel.hidden = subtitle.length == 0;
+    self.hfNameLabel.textColor = self.hfActionStyle ? HFBlue() : UIColor.labelColor;
+    self.accessibilityLabel = name;
+    self.accessibilityHint = subtitle;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = CGRectGetWidth(self.bounds), h = CGRectGetHeight(self.bounds);
+    CGFloat lead = self.hfHasSymbol ? 52 : 16;
+
+    if (self.hfSlider) {
+        CGFloat titleH = ceil(self.hfNameLabel.font.lineHeight);
+        CGFloat valW = 64.0;
+        self.hfNameLabel.frame = CGRectMake(lead, 10, MAX(0, w - lead - 16 - valW - 8), titleH);
+        self.hfValueLabel.frame = CGRectMake(w - 16 - valW, 10, valW, titleH);
+        self.hfSubtitleLabel.hidden = YES;
+        self.hfDisclosureView.hidden = YES;
+        self.hfSymbolView.frame = CGRectMake(14, 8, 24, 24);
+        self.hfSlider.frame = CGRectMake(lead, CGRectGetMaxY(self.hfNameLabel.frame) + 6, w - lead - 16, 30);
+    } else {
+        CGFloat trail = self.hfShowsDisclosure || self.hfShowsCheckmark ? 36 : 16;
+        CGFloat valW = self.hfValueLabel.text.length
+            ? ceil([self.hfValueLabel sizeThatFits:CGSizeMake(w, h)].width) : 0;
+        if (self.hfToggle) {
+            [self.hfToggle sizeToFit];
+            self.hfToggle.frame = CGRectMake(w - 16 - CGRectGetWidth(self.hfToggle.bounds),
+                (h - CGRectGetHeight(self.hfToggle.bounds)) / 2,
+                CGRectGetWidth(self.hfToggle.bounds), CGRectGetHeight(self.hfToggle.bounds));
+            trail = 83;
+        }
+        CGFloat textW = w - lead - trail - (valW > 0 ? valW + 12 : 0);
+        CGFloat titleH = ceil(self.hfNameLabel.font.lineHeight);
+        CGFloat subH = self.hfSubtitleLabel.text.length
+            ? ceil([self.hfSubtitleLabel sizeThatFits:CGSizeMake(w - lead - trail, CGFLOAT_MAX)].height) : 0;
+        CGFloat total = titleH + (subH > 0 ? 2 + subH : 0);
+        self.hfNameLabel.frame = CGRectMake(lead, (h - total) / 2, MAX(0, textW), titleH);
+        self.hfSubtitleLabel.frame = CGRectMake(lead, CGRectGetMaxY(self.hfNameLabel.frame) + 2,
+            w - lead - trail, subH);
+        self.hfSymbolView.frame = CGRectMake(14, (h - 24) / 2, 24, 24);
+        self.hfValueLabel.frame = CGRectMake(w - trail - valW, 0, valW, h);
+        self.hfDisclosureView.hidden = !self.hfShowsDisclosure && !self.hfShowsCheckmark;
+        if (self.hfShowsCheckmark) {
+            self.hfDisclosureView.image = [UIImage systemImageNamed:@"checkmark" withConfiguration:
+                [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightSemibold]];
+            self.hfDisclosureView.tintColor = HFBlue();
+            self.hfDisclosureView.frame = CGRectMake(w - 34, (h - 22) / 2, 18, 22);
+        } else if (self.hfShowsDisclosure) {
+            self.hfDisclosureView.image = [UIImage systemImageNamed:@"chevron.right" withConfiguration:
+                [UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold]];
+            self.hfDisclosureView.tintColor = UIColor.tertiaryLabelColor;
+            self.hfDisclosureView.frame = CGRectMake(w - 24, (h - 16) / 2, 8, 16);
+        }
+    }
+
+    CGFloat sepLead = self.hfHasSymbol ? 52 : 16;
+    self.hfSeparator.frame = CGRectMake(sepLead, h - 1.0 / UIScreen.mainScreen.scale,
+        w - sepLead, 1.0 / UIScreen.mainScreen.scale);
+    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:self.bounds
+        byRoundingCorners:self.hfCorners cornerRadii:CGSizeMake(10, 10)];
+    CAShapeLayer *mask = [CAShapeLayer layer];
+    mask.path = path.CGPath;
+    self.layer.mask = mask;
+}
+@end
+
+// ═══════════════════════════════════════════════════════════════
+// HFSettingsTableCoordinator
+// ═══════════════════════════════════════════════════════════════
+
+@interface HFSettingsTableCoordinator : NSObject <UITableViewDelegate, UITableViewDataSource>
+@property (nonatomic, weak) UIViewController *controller;
+@property (nonatomic, weak) UITableView *tableView;
+@property (nonatomic, strong) NSArray<NSArray<NSDictionary *> *> *sections;
+@property (nonatomic, strong) NSArray<NSString *> *headers;
+@property (nonatomic, strong) NSArray<NSString *> *footers;
+@property (nonatomic, copy) void (^selection)(NSString *identifier);
+@property (nonatomic, copy) void (^toggleChanged)(NSString *key, BOOL value);
+@property (nonatomic, copy) void (^sliderChanged)(NSString *key, CGFloat value, UILabel *valueLabel);
+@end
+
+@implementation HFSettingsTableCoordinator
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { (void)tv; return self.sections.count; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { (void)tv; return self.sections[s].count; }
+- (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
+    (void)tv; return [self.sections[ip.section][ip.row][@"height"] doubleValue];
+}
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    (void)tv;
+    NSDictionary *row = self.sections[ip.section][ip.row];
+    HFSettingsCell *cell = [[HFSettingsCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.hfActionStyle = [row[@"action"] boolValue];
+    cell.hfShowsDisclosure = [row[@"disclosure"] boolValue];
+    cell.hfShowsCheckmark = [row[@"checked"] boolValue];
+    [cell hf_setName:row[@"title"] subtitle:row[@"subtitle"] symbol:row[@"symbol"]];
+    cell.hfValueLabel.text = row[@"value"];
+    cell.hfSeparator.hidden = ip.row == (NSInteger)self.sections[ip.section].count - 1;
+    if (ip.row == 0) cell.hfCorners |= UIRectCornerTopLeft | UIRectCornerTopRight;
+    if (cell.hfSeparator.hidden) cell.hfCorners |= UIRectCornerBottomLeft | UIRectCornerBottomRight;
+
+    if (row[@"hfToggle"]) {
+        cell.hfToggle = [UISwitch new];
+        cell.hfToggle.onTintColor = HFBlue();
+        cell.hfToggle.on = [row[@"hfToggle"] boolValue];
+        cell.hfToggle.accessibilityLabel = row[@"title"];
+        [cell.hfToggle addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
+        objc_setAssociatedObject(cell.hfToggle, "hfPrefKey", row[@"hfPrefKey"], OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [cell.contentView addSubview:cell.hfToggle];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else if (row[@"hfSlider"]) {
+        UISlider *slider = [UISlider new];
+        slider.minimumValue = [row[@"min"] floatValue];
+        slider.maximumValue = [row[@"max"] floatValue];
+        slider.value = [row[@"hfSlider"] floatValue];
+        slider.continuous = YES;
+        slider.minimumTrackTintColor = HFBlue();
+        [slider addTarget:self action:@selector(sliderValueChanged:) forControlEvents:UIControlEventValueChanged];
+        objc_setAssociatedObject(slider, "hfPrefKey", row[@"hfPrefKey"], OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(slider, "hfValueLabel", cell.hfValueLabel, OBJC_ASSOCIATION_ASSIGN);
+        cell.hfSlider = slider;
+        [cell.contentView addSubview:slider];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    }
+    return cell;
+}
+- (void)switchChanged:(UISwitch *)sender {
+    NSString *key = objc_getAssociatedObject(sender, "hfPrefKey");
+    if (self.toggleChanged && key) self.toggleChanged(key, sender.on);
+}
+- (void)sliderValueChanged:(UISlider *)sender {
+    NSString *key = objc_getAssociatedObject(sender, "hfPrefKey");
+    UILabel *valLabel = objc_getAssociatedObject(sender, "hfValueLabel");
+    CGFloat rounded = round(sender.value);
+    if (valLabel) {
+        valLabel.text = [NSString stringWithFormat:@"%.0f pt", rounded];
+    }
+    if (self.sliderChanged && key) self.sliderChanged(key, rounded, valLabel);
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    NSString *idf = self.sections[ip.section][ip.row][@"identifier"];
+    if (self.selection && idf.length) self.selection(idf);
+}
+- (CGFloat)tableView:(UITableView *)tv heightForHeaderInSection:(NSInteger)s {
+    (void)tv;
+    return s < (NSInteger)self.headers.count && self.headers[s].length ? 46 : 24;
+}
+- (CGFloat)tableView:(UITableView *)tv heightForFooterInSection:(NSInteger)s {
+    NSString *text = s < (NSInteger)self.footers.count ? self.footers[s] : @"";
+    if (!text.length) return CGFLOAT_MIN;
+    CGFloat w = CGRectGetWidth(tv.bounds) - 64;
+    CGRect r = [text boundingRectWithSize:CGSizeMake(w, CGFLOAT_MAX)
+        options:NSStringDrawingUsesLineFragmentOrigin
+        attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:12]} context:nil];
+    return MAX(23, ceil(r.size.height) + 10);
+}
+- (UIView *)labelView:(NSString *)text table:(UITableView *)tv height:(CGFloat)height header:(BOOL)header {
+    UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, CGRectGetWidth(tv.bounds), height)];
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(32, header ? height - 8 - 16 : 5,
+        CGRectGetWidth(tv.bounds) - 64, header ? 16 : MAX(0, height - 5))];
+    l.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    l.text = text;
+    l.font = [UIFont systemFontOfSize:12];
+    l.textColor = UIColor.secondaryLabelColor;
+    l.numberOfLines = 0;
+    [v addSubview:l];
+    return v;
+}
+- (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)s {
+    NSString *text = s < (NSInteger)self.headers.count ? self.headers[s] : @"";
+    return [self labelView:text table:tv height:[self tableView:tv heightForHeaderInSection:s] header:YES];
+}
+- (UIView *)tableView:(UITableView *)tv viewForFooterInSection:(NSInteger)s {
+    NSString *text = s < (NSInteger)self.footers.count ? self.footers[s] : @"";
+    return text.length ? [self labelView:text table:tv height:[self tableView:tv heightForFooterInSection:s] header:NO] : nil;
+}
+@end
+
+// ── 工具 ──
+
+static UITableView *HFCreateTable(UIViewController *vc, HFSettingsTableCoordinator *coord) {
+    UITableView *tv = [[UITableView alloc] initWithFrame:vc.view.bounds style:UITableViewStyleInsetGrouped];
+    tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    tv.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    tv.separatorStyle = UITableViewCellSeparatorStyleNone;
+    tv.estimatedRowHeight = 0;
+    tv.estimatedSectionHeaderHeight = 0;
+    tv.estimatedSectionFooterHeight = 0;
+    tv.delegate = coord;
+    tv.dataSource = coord;
+    coord.controller = vc;
+    coord.tableView = tv;
+    vc.view.backgroundColor = tv.backgroundColor;
+    [vc.view addSubview:tv];
+    return tv;
+}
+
+static NSDictionary *HFRow(NSString *idf, NSString *title, NSString *subtitle,
+    NSString *symbol, CGFloat h, BOOL action, BOOL disclosure) {
+    return @{@"identifier": idf, @"title": title, @"subtitle": subtitle ?: @"",
+        @"symbol": symbol ?: @"", @"height": @(h), @"action": @(action), @"disclosure": @(disclosure)};
+}
+
+static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, CGFloat minV, CGFloat maxV) {
+    return @{
+        @"identifier": key,
+        @"title": title,
+        @"subtitle": @"",
+        @"symbol": @"",
+        @"height": @68,
+        @"action": @NO,
+        @"disclosure": @NO,
+        @"hfSlider": @(value),
+        @"hfPrefKey": key,
+        @"min": @(minV),
+        @"max": @(maxV),
+        @"value": [NSString stringWithFormat:@"%.0f pt", value],
+    };
+}
+
+// ═══════════════════════════════════════════════════════════════
+// 子页面 1: 数值选择器
+// ═══════════════════════════════════════════════════════════════
+
+@interface HFValueSelectController : UIViewController
+@property (nonatomic, copy)   NSString *key;
+@property (nonatomic, copy)   NSString *titleText;
+@property (nonatomic, strong) NSArray<NSNumber *> *values;
+@property (nonatomic, strong) NSArray<NSString *> *labels;
+@property (nonatomic) NSInteger currentValue;
+@property (nonatomic, strong) UITableView *table;
+@property (nonatomic, strong) HFSettingsTableCoordinator *coord;
+@end
+
+@implementation HFValueSelectController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = self.titleText;
+    self.coord = [HFSettingsTableCoordinator new];
+    __weak HFValueSelectController *weak = self;
+    self.coord.selection = ^(NSString *idf) {
+        HFValueSelectController *o = weak;
+        if (!o) return;
+        if (!HFBundleWritePreference(o.key, @([idf integerValue]))) return;
+        [o reloadValues];
+    };
+    self.table = HFCreateTable(self, self.coord);
+    [self reloadValues];
+}
+- (void)reloadValues {
+    NSInteger sel = [HFBundleReadPreferences()[self.key] integerValue];
+    if (![self.values containsObject:@(sel)]) sel = self.currentValue;
+    self.currentValue = sel;
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSUInteger i = 0; i < self.values.count; i++) {
+        NSNumber *v = self.values[i];
+        NSString *label = i < self.labels.count ? self.labels[i] : v.stringValue;
+        NSMutableDictionary *row = [HFRow(v.stringValue, label, nil, nil, 44, NO, NO) mutableCopy];
+        row[@"checked"] = @([v integerValue] == sel);
+        [rows addObject:row];
+    }
+    self.coord.sections = @[rows];
+    [self.table reloadData];
+}
+@end
+
+// ═══════════════════════════════════════════════════════════════
+// 子页面 2: 触控热区调节（实时生效 + 1:1 触控红框 + 空白测试小窗）
+// ═══════════════════════════════════════════════════════════════
+
+@interface HFTouchZoneSettingsController : UIViewController
+@property (nonatomic, strong) UITableView *table;
+@property (nonatomic, strong) HFSettingsTableCoordinator *coord;
+@end
+
+@implementation HFTouchZoneSettingsController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"触控热区调节";
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"默认" style:UIBarButtonItemStylePlain
+        target:self action:@selector(resetTouchZones)];
+
+    self.coord = [HFSettingsTableCoordinator new];
+    __weak HFTouchZoneSettingsController *weak = self;
+    self.coord.toggleChanged = ^(NSString *key, BOOL on) {
+        HFTouchZoneSettingsController *o = weak;
+        if (!o) return;
+        HFBundleWritePreference(key, @(on));
+        [o reloadValues];
+    };
+    self.coord.sliderChanged = ^(NSString *key, CGFloat val, UILabel *valLabel) {
+        (void)valLabel;
+        HFBundleWritePreference(key, @(val));
+    };
+    self.coord.selection = ^(NSString *idf) {
+        HFTouchZoneSettingsController *o = weak;
+        if (!o) return;
+        if ([idf isEqualToString:@"openTestWindow"]) {
+            HFBundleWritePreference(HF_KEY_SHOW_TOUCH_OVERLAY, @YES);
+            [o reloadValues];
+            HFBundlePostOpenTestWindow();
+        } else if ([idf isEqualToString:@"resetTouchZones"]) {
+            [o resetTouchZones];
+        }
+    };
+    self.table = HFCreateTable(self, self.coord);
+    [self reloadValues];
+}
+
+- (void)reloadValues {
+    NSDictionary *p = HFBundleReadPreferences();
+
+    NSMutableDictionary *rowOverlay = [HFRow(@"showOverlay", @"在真实小窗上显示触控红框",
+        @"1:1 高亮顶部、底部横条与双底角可触控热区", @"rectangle.dashed", 54, NO, NO) mutableCopy];
+    rowOverlay[@"hfToggle"] = @([p[HF_KEY_SHOW_TOUCH_OVERLAY] boolValue]);
+    rowOverlay[@"hfPrefKey"] = HF_KEY_SHOW_TOUCH_OVERLAY;
+
+    NSDictionary *rowTest = HFRow(@"openTestWindow", @"拉起空白测试小窗（可交互）",
+        @"自动开启红框并弹出测试窗口，拖动下方滑块实时预览", @"macwindow.badge.plus", 54, YES, NO);
+
+    NSArray *previewSec = @[rowOverlay, rowTest];
+
+    NSArray *topSec = @[
+        HFSliderRow(HF_KEY_TOP_BAR_INNER, @"顶部横条内部高度（默认 24pt）", [p[HF_KEY_TOP_BAR_INNER] doubleValue], 0, 48),
+        HFSliderRow(HF_KEY_TOP_BAR_OUTER, @"顶部横条外部延伸（默认 14pt）", [p[HF_KEY_TOP_BAR_OUTER] doubleValue], 0, 40),
+    ];
+
+    NSArray *cornerSec = @[
+        HFSliderRow(HF_KEY_CORNER_INNER, @"底角弧线内侧厚度（默认 16pt）", [p[HF_KEY_CORNER_INNER] doubleValue], 0, 48),
+        HFSliderRow(HF_KEY_CORNER_OUTER, @"底角弧线外侧厚度（默认 24pt）", [p[HF_KEY_CORNER_OUTER] doubleValue], 0, 44),
+    ];
+
+    NSArray *bottomSec = @[
+        HFSliderRow(HF_KEY_BOTTOM_BAR_INNER, @"底部横条内部高度（默认 20pt）", [p[HF_KEY_BOTTOM_BAR_INNER] doubleValue], 0, 48),
+        HFSliderRow(HF_KEY_BOTTOM_BAR_OUTER, @"底部横条外部延伸（默认 18pt）", [p[HF_KEY_BOTTOM_BAR_OUTER] doubleValue], 0, 40),
+        HFSliderRow(HF_KEY_BOTTOM_BAR_WIDTH, @"底部横条热区宽度（默认 96pt）", [p[HF_KEY_BOTTOM_BAR_WIDTH] doubleValue], 56, 160),
+    ];
+
+    NSArray *resetSec = @[
+        HFRow(@"resetTouchZones", @"恢复默认热区", nil, @"arrow.counterclockwise", 44, YES, NO)
+    ];
+
+    self.coord.sections = @[previewSec, topSec, cornerSec, bottomSec, resetSec];
+    self.coord.headers = @[@"实时预览", @"顶部拖动条热区", @"左右底角缩放热区", @"底部控制条热区", @""];
+    self.coord.footers = @[
+        @"开启红框后，拖动滑块会实时同步到当前悬浮窗；调好后关闭红框即可。",
+        @"", @"", @"", @""
+    ];
+    [self.table reloadData];
+}
+
+- (void)resetTouchZones {
+    HFBundleWritePreferences(@{
+        HF_KEY_TOP_BAR_INNER:    @24.0,
+        HF_KEY_TOP_BAR_OUTER:    @14.0,
+        HF_KEY_CORNER_INNER:     @16.0,
+        HF_KEY_CORNER_OUTER:     @24.0,
+        HF_KEY_BOTTOM_BAR_INNER: @20.0,
+        HF_KEY_BOTTOM_BAR_OUTER: @18.0,
+        HF_KEY_BOTTOM_BAR_WIDTH: @96.0,
+    });
+    [self reloadValues];
+}
+
+@end
+
+// ═══════════════════════════════════════════════════════════════
+// HFSettingsController — 主设置页
+// ═══════════════════════════════════════════════════════════════
+
+@interface HFSettingsController ()
+@property (nonatomic, strong) UITableView *settingsTable;
+@property (nonatomic, strong) HFSettingsTableCoordinator *coord;
+@property (nonatomic, strong) HFAboutHeaderView *aboutHeader;
+@end
+
+@implementation HFSettingsController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = HFTitleForSettings();
+    HFNavItem(self).title = self.title;
+    HFNavItem(self).backBarButtonItem = [[UIBarButtonItem alloc]
+        initWithTitle:self.title style:UIBarButtonItemStylePlain target:nil action:NULL];
+
+    HFNavItem(self).rightBarButtonItems = @[
+        [[UIBarButtonItem alloc] initWithTitle:@"注销" style:UIBarButtonItemStylePlain
+            target:self action:@selector(respring)],
+        [[UIBarButtonItem alloc] initWithTitle:@"重置" style:UIBarButtonItemStylePlain
+            target:self action:@selector(resetAll)]
+    ];
+    for (UIBarButtonItem *btn in HFNavItem(self).rightBarButtonItems)
+        [btn setTitleTextAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:17]} forState:UIControlStateNormal];
+
+    self.coord = [HFSettingsTableCoordinator new];
+    __weak HFSettingsController *weak = self;
+    self.coord.selection = ^(NSString *idf) { [weak handleSelect:idf]; };
+    self.coord.toggleChanged = ^(NSString *key, BOOL on) {
+        HFSettingsController *o = weak;
+        if (!o) return;
+        if (!HFBundleWritePreference(key, @(on))) return;
+        [o reloadValues];
+    };
+    self.settingsTable = HFCreateTable(self, self.coord);
+    [self reloadValues];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    HFNavCtrl(self).navigationBar.tintColor = HFBlue();
+    [self reloadValues];
+}
+
+- (void)reloadValues {
+    if (!self.coord) return;
+    NSDictionary *p = HFBundleReadPreferences();
+
+    // ── 浮窗行为 ──
+    NSMutableDictionary *rowSingle = [HFRow(@"singleMode", @"单小窗兼容模式",
+        @"仅保留单个浮窗实例，还原 Pre22 单窗稳定体验", @"rectangle", 50, NO, NO) mutableCopy];
+    rowSingle[@"hfToggle"] = @([p[HF_KEY_SINGLE_WINDOW_MODE] boolValue]);
+    rowSingle[@"hfPrefKey"] = HF_KEY_SINGLE_WINDOW_MODE;
+
+    NSInteger maxW = [p[HF_KEY_MAX_WINDOWS] integerValue];
+    if (maxW < 1 || maxW > 8) maxW = 4;
+    NSMutableDictionary *rowMax = [HFRow(@"maxWindows", @"最大浮窗数",
+        [NSString stringWithFormat:@"当前 %ld 个", (long)maxW],
+        @"rectangle.stack", 50, NO, YES) mutableCopy];
+    rowMax[@"value"] = [@(maxW) stringValue];
+
+    NSMutableDictionary *rowSwitcher = [HFRow(@"switcher", @"多任务长按唤醒",
+        @"在后台卡片上长按弹出浮窗菜单", @"hand.point.up.left", 50, NO, NO) mutableCopy];
+    rowSwitcher[@"hfToggle"] = @([p[HF_KEY_SWITCHER_LONGPRESS] boolValue]);
+    rowSwitcher[@"hfPrefKey"] = HF_KEY_SWITCHER_LONGPRESS;
+
+    NSMutableDictionary *rowIconMenu = [HFRow(@"iconMenu", @"桌面图标长按菜单",
+        @"在应用图标快捷菜单中添加 Float 入口", @"app.badge", 50, NO, NO) mutableCopy];
+    rowIconMenu[@"hfToggle"] = @([p[HF_KEY_ICON_MENU_ENABLED] boolValue]);
+    rowIconMenu[@"hfPrefKey"] = HF_KEY_ICON_MENU_ENABLED;
+
+    NSArray *behavior = @[rowSingle, rowMax, rowSwitcher, rowIconMenu];
+
+    // ── 外观与输入法 ──
+    NSInteger cr = [p[HF_KEY_CORNER_RADIUS] integerValue];
+    if (cr < 0 || cr > 40) cr = 28;
+    NSMutableDictionary *rowCR = [HFRow(@"cornerRadius", @"浮窗圆角",
+        [NSString stringWithFormat:@"%ld pt", (long)cr],
+        @"circle", 50, NO, YES) mutableCopy];
+    rowCR[@"value"] = [@(cr) stringValue];
+
+    NSInteger mw = [p[HF_KEY_MINI_WINDOW_WIDTH] integerValue];
+    if (mw < 60 || mw > 200) mw = 110;
+    NSMutableDictionary *rowMW = [HFRow(@"miniWidth", @"迷你窗宽度",
+        [NSString stringWithFormat:@"%ld pt", (long)mw],
+        @"rectangle.compress.vertical", 50, NO, YES) mutableCopy];
+    rowMW[@"value"] = [@(mw) stringValue];
+
+    NSMutableDictionary *rowBlur = [HFRow(@"blur", @"模糊背景",
+        nil, @"circle.lefthalf.filled", 44, NO, NO) mutableCopy];
+    rowBlur[@"hfToggle"] = @([p[HF_KEY_BLUR_BACKGROUND] boolValue]);
+    rowBlur[@"hfPrefKey"] = HF_KEY_BLUR_BACKGROUND;
+
+    NSMutableDictionary *rowKbd = [HFRow(@"kbdInWindow", @"输入法在小窗内显示",
+        @"关闭时使用全屏大尺寸键盘，开启后随小窗缩放", @"keyboard", 50, NO, NO) mutableCopy];
+    rowKbd[@"hfToggle"] = @([p[HF_KEY_KEYBOARD_IN_WINDOW] boolValue]);
+    rowKbd[@"hfPrefKey"] = HF_KEY_KEYBOARD_IN_WINDOW;
+
+    NSArray *appearance = @[rowCR, rowMW, rowBlur, rowKbd];
+
+    // ── 手势与触控 ──
+    BOOL overlayOn = [p[HF_KEY_SHOW_TOUCH_OVERLAY] boolValue];
+    NSMutableDictionary *rowTouchZones = [HFRow(@"touchZones", @"触控热区调节",
+        @"调节顶部/底部/底角热区并支持 1:1 红框测试", @"slider.horizontal.3", 52, NO, YES) mutableCopy];
+    rowTouchZones[@"value"] = overlayOn ? @"红框开" : @"";
+
+    NSMutableDictionary *rowSide = [HFRow(@"sideDocking", @"侧边吸附",
+        nil, @"arrow.left.and.right.square", 44, NO, NO) mutableCopy];
+    rowSide[@"hfToggle"] = @([p[HF_KEY_SIDE_DOCKING] boolValue]);
+    rowSide[@"hfPrefKey"] = HF_KEY_SIDE_DOCKING;
+
+    NSMutableDictionary *rowMenu = [HFRow(@"longPressMenu", @"长按弹出菜单",
+        nil, @"square.grid.2x2", 44, NO, NO) mutableCopy];
+    rowMenu[@"hfToggle"] = @([p[HF_KEY_LONG_PRESS_MENU] boolValue]);
+    rowMenu[@"hfPrefKey"] = HF_KEY_LONG_PRESS_MENU;
+
+    NSMutableDictionary *rowGesture = [HFRow(@"gesture", @"底部上滑唤起手势",
+        nil, @"hand.draw", 44, NO, NO) mutableCopy];
+    rowGesture[@"hfToggle"] = @([p[HF_KEY_GESTURE_ENABLED] boolValue]);
+    rowGesture[@"hfPrefKey"] = HF_KEY_GESTURE_ENABLED;
+
+    NSArray *gestures = @[rowTouchZones, rowSide, rowMenu, rowGesture];
+
+    // ── 兼容性 ──
+    NSMutableDictionary *rowCam = [HFRow(@"cameraBg", @"相机后台兼容",
+        @"允许浮窗内 App 在后台继续使用相机", @"camera",
+        50, NO, NO) mutableCopy];
+    rowCam[@"hfToggle"] = @([p[HF_KEY_CAMERA_BACKGROUND] boolValue]);
+    rowCam[@"hfPrefKey"] = HF_KEY_CAMERA_BACKGROUND;
+
+    NSMutableDictionary *rowFG = [HFRow(@"forceFG", @"强制前台保持",
+        @"防止系统休眠或切换时回收浮窗", @"bolt",
+        50, NO, NO) mutableCopy];
+    rowFG[@"hfToggle"] = @([p[HF_KEY_FORCE_FOREGROUND] boolValue]);
+    rowFG[@"hfPrefKey"] = HF_KEY_FORCE_FOREGROUND;
+
+    NSMutableDictionary *rowScene = [HFRow(@"customScene", @"自定义 Scene 托管",
+        @"主场景不可用时使用独立 Scene 渲染浮窗", @"rectangle.3.group",
+        50, NO, NO) mutableCopy];
+    rowScene[@"hfToggle"] = @([p[HF_KEY_CUSTOM_SCENE] boolValue]);
+    rowScene[@"hfPrefKey"] = HF_KEY_CUSTOM_SCENE;
+
+    NSArray *compat = @[rowCam, rowFG, rowScene];
+
+    // ── 调试与日志 ──
+    NSMutableDictionary *rowLog = [HFRow(@"debugLog", @"启用调试日志",
+        @"默认关闭，需要排查问题时开启", @"doc.text.magnifyingglass", 50, NO, NO) mutableCopy];
+    rowLog[@"hfToggle"] = @([p[HF_KEY_DEBUG_LOG_ENABLED] boolValue]);
+    rowLog[@"hfPrefKey"] = HF_KEY_DEBUG_LOG_ENABLED;
+
+    NSArray *debugSec = @[
+        rowLog,
+        HFRow(@"copyLogDir", @"复制日志目录", nil, @"folder", 44, YES, NO),
+        HFRow(@"copyLogContent", @"复制日志内容", nil, @"doc.on.doc", 44, YES, NO),
+        HFRow(@"clearLog", @"清理日志", nil, @"trash", 44, YES, NO),
+    ];
+
+    // ── 关于 ──
+    NSString *deviceName = [UIDevice currentDevice].name ?: @"iPhone";
+    NSString *sysVer = [UIDevice currentDevice].systemVersion ?: @"";
+    NSDictionary *rowVersion = HFRow(@"ver", @"HyperFloat 版本", HF_VERSION_STRING,
+        @"info.circle", 44, NO, NO);
+    NSMutableDictionary *rowAuthor = [HFRow(@"author", @"原作者", @"LF",
+        @"person.circle", 44, NO, YES) mutableCopy];
+    rowAuthor[@"value"] = @"LF";
+
+    NSMutableDictionary *rowAuthor2 = [HFRow(@"author2", @"原作者", @"GodDancing",
+        @"person.circle", 44, NO, YES) mutableCopy];
+    rowAuthor2[@"value"] = @"GodDancing";
+
+    NSArray *about = @[rowVersion, rowAuthor, rowAuthor2];
+
+    self.coord.sections = @[behavior, appearance, gestures, compat, debugSec, about];
+    self.coord.headers = @[@"浮窗行为", @"外观与输入法", @"手势与触控", @"兼容性", @"调试与日志", @"关于"];
+    self.coord.footers = @[
+        @"最多可同时保持的浮窗数量，超出自动关闭最早的",
+        @"圆角设为 0 为直角；所有开关与外观选项实时生效",
+        @"",
+        @"相机后台兼容变更后建议注销或重启目标 App 生效",
+        @"日志保存在越狱环境的 /var/mobile/Library/Logs/HyperFloat/ 目录",
+        [NSString stringWithFormat:@"HyperFloat v%@ · %@ iOS %@", HF_VERSION_STRING, deviceName, sysVer]
+    ];
+    if (!self.aboutHeader) {
+        self.aboutHeader = [[HFAboutHeaderView alloc]
+            initWithFrame:CGRectMake(0, 0, CGRectGetWidth(self.settingsTable.bounds), 88)];
+        self.settingsTable.tableHeaderView = self.aboutHeader;
+    }
+    [self.settingsTable reloadData];
+}
+
+- (void)_showAlertTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)handleSelect:(NSString *)idf {
+    if ([idf isEqual:@"maxWindows"]) {
+        [self pushValuePicker:HF_KEY_MAX_WINDOWS title:@"最大浮窗数"
+            values:@[@1,@2,@3,@4,@5,@6,@7,@8]
+            labels:@[@"1 个",@"2 个",@"3 个",@"4 个 (默认)",@"5 个",@"6 个",@"7 个",@"8 个"]
+            fallback:4];
+    } else if ([idf isEqual:@"cornerRadius"]) {
+        [self pushValuePicker:HF_KEY_CORNER_RADIUS title:@"浮窗圆角"
+            values:@[@0,@4,@8,@12,@16,@20,@24,@28,@32,@36,@40]
+            labels:@[@"0 pt",@"4 pt",@"8 pt",@"12 pt",@"16 pt",@"20 pt",@"24 pt",@"28 pt (默认)",@"32 pt",@"36 pt",@"40 pt"]
+            fallback:28];
+    } else if ([idf isEqual:@"miniWidth"]) {
+        [self pushValuePicker:HF_KEY_MINI_WINDOW_WIDTH title:@"迷你窗宽度"
+            values:@[@60,@80,@100,@110,@120,@140,@160,@180,@200]
+            labels:@[@"60 pt",@"80 pt",@"100 pt",@"110 pt (默认)",@"120 pt",@"140 pt",@"160 pt",@"180 pt",@"200 pt"]
+            fallback:110];
+    } else if ([idf isEqual:@"touchZones"]) {
+        HFTouchZoneSettingsController *vc = [HFTouchZoneSettingsController new];
+        [HFNavCtrl(self) pushViewController:vc animated:YES];
+    } else if ([idf isEqual:@"copyLogDir"]) {
+        NSString *dir = HFBundleLogDirectoryPath();
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        [UIPasteboard generalPasteboard].string = dir;
+        [self _showAlertTitle:@"已复制日志目录" message:dir];
+    } else if ([idf isEqual:@"copyLogContent"]) {
+        NSString *filePath = HFBundleLogFilePath();
+        NSString *content = [NSString stringWithContentsOfFile:filePath encoding:NSUTF8StringEncoding error:nil];
+        if (content.length == 0) {
+            [self _showAlertTitle:@"暂无日志" message:@"当前日志文件为空或尚未生成。如需记录，请先开启“启用调试日志”。"];
+            return;
+        }
+        [UIPasteboard generalPasteboard].string = content;
+        NSUInteger lineCount = [content componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]].count;
+        [self _showAlertTitle:@"已复制日志内容" message:[NSString stringWithFormat:@"共复制 %lu 行（%lu 字符）到剪贴板。", (unsigned long)lineCount, (unsigned long)content.length]];
+    } else if ([idf isEqual:@"clearLog"]) {
+        NSString *filePath = HFBundleLogFilePath();
+        BOOL removed = NO;
+        if ([[NSFileManager defaultManager] fileExistsAtPath:filePath]) {
+            removed = [[NSFileManager defaultManager] removeItemAtPath:filePath error:nil];
+        }
+        [self _showAlertTitle:@"清理完成" message:removed ? @"已删除日志文件。" : @"当前没有需要清理的日志文件。"];
+    } else if ([idf isEqual:@"author"]) {
+        NSURL *url = [NSURL URLWithString:@"http://www.coolapk.com/u/23347323"];
+        if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    } else if ([idf isEqual:@"author2"]) {
+        NSURL *url = [NSURL URLWithString:@"http://www.coolapk.com/u/3092723"];
+        if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    }
+}
+
+- (void)pushValuePicker:(NSString *)key title:(NSString *)title
+    values:(NSArray<NSNumber *> *)values labels:(NSArray<NSString *> *)labels
+    fallback:(NSInteger)fallback {
+    HFValueSelectController *vc = [HFValueSelectController new];
+    vc.key = key;
+    vc.titleText = title;
+    vc.values = values;
+    vc.labels = labels;
+    vc.currentValue = fallback;
+    [HFNavCtrl(self) pushViewController:vc animated:YES];
+}
+
+- (void)resetAll {
+    HFBundleReplacePreferences(HFBundleDefaultPreferences());
+    [self reloadValues];
+}
+
+- (void)respring {
+    HFBundlePostSettingsChanged();
+    NSString *sbreloadPath = jbroot(@"/usr/bin/sbreload");
+    NSString *killallPath = jbroot(@"/usr/bin/killall");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        pid_t child = 0;
+        int status = 0;
+        if (access(sbreloadPath.fileSystemRepresentation, X_OK) == 0) {
+            const char *exe = sbreloadPath.fileSystemRepresentation;
+            char *args[] = {(char *)exe, NULL};
+            if (posix_spawn(&child, exe, NULL, NULL, args, environ) == 0) {
+                waitpid(child, &status, 0);
+            }
+        } else if (access(killallPath.fileSystemRepresentation, X_OK) == 0) {
+            const char *exe = killallPath.fileSystemRepresentation;
+            char *args[] = {(char *)exe, (char *)"-9", (char *)"SpringBoard", NULL};
+            if (posix_spawn(&child, exe, NULL, NULL, args, environ) == 0) {
+                waitpid(child, &status, 0);
+            }
+        }
+    });
+}
+@end

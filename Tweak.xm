@@ -1,34 +1,119 @@
+#import <objc/runtime.h>
 #import "HyperFloatCommon.h"
 #import "HyperFloatingWindow.h"
 #import "HyperFloatingViewController.h"
+#import "HyperWindowManager.h"
+#import "POCameraGrantState.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern void HFFloatShortcutForBundleIdentifier(NSString *bundleID, BOOL maxWindow);
+extern void HFDidMoveSwitcherCardToWindow(id card);
+extern BOOL HFIsSwitcherMenuActive(void);
+#ifdef __cplusplus
+}
+#endif
 
 // ============================================================================
 // 全局共享状态定义
 // ============================================================================
+BOOL g_singleWindowMode = NO;
+NSInteger g_maxWindows = 4;
+BOOL g_switcherLongPressEnabled = YES;
+BOOL g_iconMenuEnabled = YES;
+
+CGFloat g_cornerRadius = 28.0;
+CGFloat g_miniWindowWidth = 110.0;
+BOOL g_blurBackgroundEnabled = YES;
+BOOL g_keyboardInWindowEnabled = NO;
+
+BOOL g_sideDockingEnabled = YES;
+BOOL g_longPressMenuEnabled = YES;
+BOOL g_gestureEnabled = YES;
+
+BOOL g_cameraBackgroundEnabled = YES;
+BOOL g_forceForegroundEnabled = YES;
+BOOL g_customSceneEnabled = YES;
+
 BOOL g_debugLogEnabled = NO;
 BOOL g_showTouchZoneOverlay = NO;
-BOOL g_keyboardInWindowEnabled = NO;
 CGFloat g_topBarInnerHeight = 24.0;
 CGFloat g_topBarOuterHeight = 14.0;
-CGFloat g_cornerInnerSize = 36.0;
-CGFloat g_cornerOuterSize = 20.0;
-CGFloat g_bottomBarInnerHeight = 24.0;
-CGFloat g_bottomBarOuterHeight = 16.0;
+CGFloat g_cornerInnerSize = 16.0;
+CGFloat g_cornerOuterSize = 24.0;
+CGFloat g_bottomBarInnerHeight = 20.0;
+CGFloat g_bottomBarOuterHeight = 18.0;
 CGFloat g_bottomBarWidth = 96.0;
-NSString *g_hostedBundleID = nil;
-pid_t g_hostedPid = 0;
-id g_wakeAssertion = nil;
-CFTimeInterval g_floatingShowTimestamp = 0.0;
+
+NSMutableSet<NSString *> *g_hostedBundleIDs = nil;
+NSMutableDictionary<NSString *, NSNumber *> *g_hostedPids = nil;
+NSMutableDictionary<NSString *, id> *g_wakeAssertions = nil;
+NSMutableDictionary<NSString *, NSNumber *> *g_floatingShowTimestamps = nil;
 
 static BOOL g_gestureArmed = NO;
 static BOOL g_gestureIsLeft = NO;
 static CGPoint g_gestureReleasePoint = {0, 0};
 static id g_gestureCapturedApp = nil;
+static __weak UITouch *g_gesturePrimaryTouch = nil;
 static UIImpactFeedbackGenerator *g_cornerHaptic = nil;
+
+static FBSOrientationObserver *g_hfOrientationObserver = nil;
+static UIInterfaceOrientation g_hfActiveOrientation = UIInterfaceOrientationPortrait;
+
+static BOOL HFIsConcreteOrientation(UIInterfaceOrientation orientation) {
+    return orientation == UIInterfaceOrientationPortrait ||
+           orientation == UIInterfaceOrientationPortraitUpsideDown ||
+           orientation == UIInterfaceOrientationLandscapeLeft ||
+           orientation == UIInterfaceOrientationLandscapeRight;
+}
+
+static void HFApplyOrientationToWindows(UIInterfaceOrientation orientation, NSTimeInterval duration, BOOL force) {
+    if (!HFIsConcreteOrientation(orientation)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        g_hfActiveOrientation = orientation;
+        [[HyperWindowManager sharedManager] applyInterfaceOrientation:orientation duration:duration force:force];
+    });
+}
+
+static void HFStartOrientationObserver(void) {
+    if (g_hfOrientationObserver) return;
+    Class cls = NSClassFromString(@"FBSOrientationObserver");
+    if (!cls) return;
+    g_hfOrientationObserver = [[cls alloc] init];
+    if (!g_hfOrientationObserver) return;
+
+    if ([g_hfOrientationObserver respondsToSelector:@selector(activeInterfaceOrientation)]) {
+        NSInteger initial = [g_hfOrientationObserver activeInterfaceOrientation];
+        if (HFIsConcreteOrientation((UIInterfaceOrientation)initial)) {
+            g_hfActiveOrientation = (UIInterfaceOrientation)initial;
+        }
+    }
+
+    if (![g_hfOrientationObserver respondsToSelector:@selector(setHandler:)]) {
+        g_hfOrientationObserver = nil;
+        return;
+    }
+
+    [g_hfOrientationObserver setHandler:^(FBSOrientationUpdate *update) {
+        if (!update) return;
+        if (![update respondsToSelector:@selector(orientation)] ||
+            ![update respondsToSelector:@selector(duration)]) {
+            return;
+        }
+        UIInterfaceOrientation orientation = (UIInterfaceOrientation)update.orientation;
+        if (!HFIsConcreteOrientation(orientation)) return;
+        NSTimeInterval duration = MAX(0.0, update.duration);
+        HFApplyOrientationToWindows(orientation, duration, NO);
+    }];
+}
 
 static void HFPrefsChangedCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     HFReloadPreferences();
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (!g_cameraBackgroundEnabled) {
+            POSetCameraForegroundGrantBundleIdentifier(nil);
+        }
         [[NSNotificationCenter defaultCenter] postNotificationName:kHFPrefsReloadedNotification object:nil];
     });
 }
@@ -36,24 +121,32 @@ static void HFPrefsChangedCallback(CFNotificationCenterRef center, void *observe
 static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     HFReloadPreferences();
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[HyperFloatingWindow sharedInstance] showBlankTestWindow];
+        [[HyperWindowManager sharedManager] showBlankTestWindow];
     });
 }
 
 // ============================================================================
-// 分组一：SpringBoard 侧 Hooks（手势触发 + 托管 App 前台保活）
+// 分组一：SpringBoard 侧 Hooks（手势触发 + 锁屏联动 + 多窗保活）
 // ============================================================================
 %group SpringBoardHooks
 
-// 1. 底部上滑手势：推至屏幕左上角 / 右上角到位震动，松手后在当前手指位置呼出小窗
+// 1. 底部上滑手势：推至屏幕左上角 / 右上角到位震动，松手后在当前手指位置呼出小窗（支持多窗）
 %hook SBHomeGesturePanGestureRecognizer
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     %orig;
+    if (!g_gestureEnabled) return;
+    // 只有屏幕已有活跃主手指且这是多指新增触点时才忽略；单指新触摸永远重置并重新绑定，保证 100% 触发率
+    if (event.allTouches.count > 1 &&
+        g_gesturePrimaryTouch != nil &&
+        g_gesturePrimaryTouch.phase != UITouchPhaseEnded &&
+        g_gesturePrimaryTouch.phase != UITouchPhaseCancelled) {
+        return;
+    }
+
     g_gestureArmed = NO;
     g_gestureCapturedApp = nil;
-
-    if (![HyperFloatingWindow sharedInstance].isHidden) return;
+    g_gesturePrimaryTouch = [touches anyObject];
 
     UIApplication *sharedApp = [UIApplication sharedApplication];
     if ([sharedApp respondsToSelector:@selector(_accessibilityFrontMostApplication)]) {
@@ -67,11 +160,11 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     %orig;
+    if (!g_gestureEnabled) return;
     if (self.state != UIGestureRecognizerStateChanged) return;
-    if (![HyperFloatingWindow sharedInstance].isHidden) return;
 
-    UITouch *touch = [touches anyObject];
-    if (!touch) return;
+    UITouch *touch = g_gesturePrimaryTouch;
+    if (!touch || ![touches containsObject:touch]) return;
 
     if (!g_gestureCapturedApp) {
         UIApplication *sharedApp = [UIApplication sharedApplication];
@@ -85,7 +178,6 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
     CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
     CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
 
-    // 触发热区：屏幕顶部 25% 高度内，且 X 落在左侧 35% 或右侧 35% 区域
     BOOL inCornerX = (loc.x < screenW * 0.35 || loc.x > screenW * 0.65);
     BOOL inTopY = (loc.y < screenH * 0.25);
 
@@ -95,15 +187,22 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
             g_gestureIsLeft = (loc.x < screenW * 0.35);
             g_gestureReleasePoint = loc;
 
-            // 到位震动反馈（略强于系统开关的轻触感）
+            NSString *bid = [g_gestureCapturedApp respondsToSelector:@selector(bundleIdentifier)]
+                ? [g_gestureCapturedApp bundleIdentifier] : nil;
+
+            // 提前下发相机后台授权，避免松手退后台瞬间 mediaserverd 立即掐断相机
+            if (g_cameraBackgroundEnabled && bid.length > 0) {
+                POSetCameraForegroundGrantBundleIdentifier(bid);
+            }
+
+            // 相机使用时全局禁用震动暂无法解决（iOS mediaserverd 在摄像头采集期间会静音普通 UIFeedbackGenerator）
             if (!g_cornerHaptic) {
                 g_cornerHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
             }
             [g_cornerHaptic impactOccurredWithIntensity:1.0];
-            HFLog(@"Corner zone armed (isLeft=%d, loc=(%.1f, %.1f))", g_gestureIsLeft, loc.x, loc.y);
+            HFLog(@"Corner zone armed (isLeft=%d, loc=(%.1f, %.1f), app=%@)", g_gestureIsLeft, loc.x, loc.y, bid);
         }
     } else {
-        // 拖离触发区（带滞回防抖）则取消预备状态
         BOOL outOfZone = (loc.y > screenH * 0.32 || (loc.x > screenW * 0.40 && loc.x < screenW * 0.60));
         if (outOfZone) {
             g_gestureArmed = NO;
@@ -116,10 +215,16 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    BOOL shouldTrigger = (g_gestureArmed && [HyperFloatingWindow sharedInstance].isHidden);
-    UITouch *touch = [touches anyObject];
-    if (shouldTrigger && touch) {
-        g_gestureReleasePoint = [touch locationInView:nil];
+    UITouch *primary = g_gesturePrimaryTouch;
+    // 若本次松手不是主手势手指（例如另一根手指点击屏幕），忽略，等待主手指松开
+    if (primary && ![touches containsObject:primary]) {
+        %orig;
+        return;
+    }
+
+    BOOL shouldTrigger = (g_gestureEnabled && g_gestureArmed);
+    if (shouldTrigger && primary) {
+        g_gestureReleasePoint = [primary locationInView:nil];
     }
 
     id capturedApp = g_gestureCapturedApp;
@@ -128,6 +233,14 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
 
     g_gestureArmed = NO;
     g_gestureCapturedApp = nil;
+    g_gesturePrimaryTouch = nil;
+
+    if (shouldTrigger && g_cameraBackgroundEnabled && capturedApp && [capturedApp respondsToSelector:@selector(bundleIdentifier)]) {
+        NSString *bid = [capturedApp bundleIdentifier];
+        if (bid.length > 0) {
+            POSetCameraForegroundGrantBundleIdentifier(bid);
+        }
+    }
 
     %orig;
 
@@ -139,33 +252,29 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
             }
         }
         if (capturedApp) {
-            HFLog(@"Corner gesture released -> showWithApp at (%.1f, %.1f) isLeft=%d", releasePt.x, releasePt.y, isLeft);
-            [[HyperFloatingWindow sharedInstance] showWithApp:capturedApp atPoint:releasePt isLeft:isLeft];
+            HFLog(@"Corner gesture released -> showWindowForApp at (%.1f, %.1f) isLeft=%d", releasePt.x, releasePt.y, isLeft);
+            [[HyperWindowManager sharedManager] showWindowForApp:capturedApp atPoint:releasePt isLeft:isLeft];
         }
     }
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    g_gestureArmed = NO;
-    g_gestureCapturedApp = nil;
+    if (!g_gesturePrimaryTouch || [touches containsObject:g_gesturePrimaryTouch]) {
+        g_gestureArmed = NO;
+        g_gestureCapturedApp = nil;
+        g_gesturePrimaryTouch = nil;
+    }
     %orig;
 }
 
 %end
 
-// 1.5 检测托管 App 是否被手动以其他方式（桌面图标/后台切换/通知/Spotlight 等）全屏打开，
-// 一旦检测到全屏打开则立刻解绑并关闭小窗，避免与全屏界面抢占 FBScene 导致 UI Bug
+// 1.5 检测托管 App 是否被手动以全屏打开，若是则立刻解绑并关闭该 App 对应的小窗
 %hook SpringBoard
 
 - (void)frontDisplayDidChange:(id)newDisplay {
     %orig;
-    if (!g_hostedBundleID || [HyperFloatingWindow sharedInstance].isHidden) {
-        return;
-    }
-    // 刚通过底部上滑进入小窗的 0.8s 内，原 App 仍在退回桌面过渡，忽略此期间回调
-    if (CACurrentMediaTime() - g_floatingShowTimestamp < 0.8) {
-        return;
-    }
+    if (!g_hostedBundleIDs.count) return;
 
     NSString *frontBundleID = nil;
     if (newDisplay && [newDisplay respondsToSelector:@selector(bundleIdentifier)]) {
@@ -181,14 +290,10 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
         }
     }
 
-    if (frontBundleID && [frontBundleID isEqualToString:g_hostedBundleID]) {
-        HFLog(@"Hosted app %@ manually opened fullscreen -> instant-cut closing floating window", frontBundleID);
+    if (frontBundleID.length > 0 && [g_hostedBundleIDs containsObject:frontBundleID]) {
+        NSString *bidCopy = [frontBundleID copy];
         void (^closeBlock)(void) = ^{
-            HyperFloatingWindow *win = [HyperFloatingWindow sharedInstance];
-            if (!win.isHidden) {
-                HyperFloatingViewController *vc = (HyperFloatingViewController *)win.rootViewController;
-                [vc dismissWithShrinkAnimation];
-            }
+            [[HyperWindowManager sharedManager] handleFrontDisplayDidChangeToBundleID:bidCopy];
         };
         if ([NSThread isMainThread]) {
             closeBlock();
@@ -200,14 +305,9 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
 
 %end
 
-// 1.6 锁屏自动隐藏悬浮窗；面容解锁上拉过程中不抢跑，等 CoverSheet 锁屏界面彻底消失后再优雅动画恢复显示
+// 1.6 锁屏自动隐藏全部浮窗；等 CoverSheet 锁屏界面彻底消失后再优雅恢复
 static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
     void (^run)(void) = ^{
-        HyperFloatingWindow *win = [HyperFloatingWindow sharedInstance];
-        HyperFloatingViewController *vc = (HyperFloatingViewController *)win.rootViewController;
-        if (!vc || !vc.hiddenForLockScreen || vc.currentState == HyperFloatingStateHidden) return;
-
-        // 确认锁屏 CoverSheet 已彻底退出且设备已解锁
         Class lockMgrCls = NSClassFromString(@"SBLockScreenManager");
         id lockMgr = (lockMgrCls && [lockMgrCls respondsToSelector:@selector(sharedInstance)]) ? [lockMgrCls sharedInstance] : nil;
         if (lockMgr && [lockMgr respondsToSelector:@selector(isUILocked)] && [lockMgr isUILocked]) {
@@ -218,9 +318,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
         if (csMgr && [csMgr respondsToSelector:@selector(isPresented)] && [csMgr isPresented]) {
             return;
         }
-
-        HFLog(@"CoverSheet completely dismissed -> restoring floating window with spring animation");
-        [vc restoreAfterUnlock];
+        [[HyperWindowManager sharedManager] restoreAllAfterUnlock];
     };
     if ([NSThread isMainThread]) {
         run();
@@ -235,12 +333,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
     %orig;
     if (locked) {
         void (^hideBlock)(void) = ^{
-            HyperFloatingWindow *win = [HyperFloatingWindow sharedInstance];
-            HyperFloatingViewController *vc = (HyperFloatingViewController *)win.rootViewController;
-            if (vc && !win.isHidden && vc.currentState != HyperFloatingStateHidden) {
-                HFLog(@"Device locked -> hiding floating window");
-                [vc hideForLockScreen];
-            }
+            [[HyperWindowManager sharedManager] hideAllForLockScreen];
         };
         if ([NSThread isMainThread]) {
             hideBlock();
@@ -248,7 +341,6 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
             dispatch_async(dispatch_get_main_queue(), hideBlock);
         }
     } else {
-        // 面容解锁时 CoverSheet 通常还在屏幕上，此处仅在 CoverSheet 已不在时才恢复；否则交由下方 CoverSheet 退出回调触发
         HFTryRestoreAfterUnlockIfCoverSheetDismissed();
     }
 }
@@ -276,20 +368,16 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 
 %end
 
-// 2. 场景与进程保活：精确匹配当前小窗托管的 App，避免影响其他 App 或锁屏/通知中心
+// 2. 多窗场景与进程保活（精确匹配所有托管 App）
 %hook SBApplication
 
 - (BOOL)isForeground {
-    if (g_hostedBundleID && [[self bundleIdentifier] isEqualToString:g_hostedBundleID]) {
-        return YES;
-    }
+    if (HFIsBundleIDHosted([self bundleIdentifier])) return YES;
     return %orig;
 }
 
 - (BOOL)_isForeground {
-    if (g_hostedBundleID && [[self bundleIdentifier] isEqualToString:g_hostedBundleID]) {
-        return YES;
-    }
+    if (HFIsBundleIDHosted([self bundleIdentifier])) return YES;
     return %orig;
 }
 
@@ -299,25 +387,19 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 
 - (BOOL)isEffectivelyForeground {
     id app = [self application];
-    if (app && g_hostedBundleID && [[app bundleIdentifier] isEqualToString:g_hostedBundleID]) {
-        return YES;
-    }
+    if (app && HFIsBundleIDHosted([app bundleIdentifier])) return YES;
     return %orig;
 }
 
 - (BOOL)isVisible {
     id app = [self application];
-    if (app && g_hostedBundleID && [[app bundleIdentifier] isEqualToString:g_hostedBundleID]) {
-        return YES;
-    }
+    if (app && HFIsBundleIDHosted([app bundleIdentifier])) return YES;
     return %orig;
 }
 
 - (BOOL)isForeground {
     id app = [self application];
-    if (app && g_hostedBundleID && [[app bundleIdentifier] isEqualToString:g_hostedBundleID]) {
-        return YES;
-    }
+    if (app && HFIsBundleIDHosted([app bundleIdentifier])) return YES;
     return %orig;
 }
 
@@ -326,16 +408,12 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 %hook FBProcess
 
 - (BOOL)isForeground {
-    if (g_hostedBundleID && [[self bundleIdentifier] isEqualToString:g_hostedBundleID]) {
-        return YES;
-    }
+    if (HFIsBundleIDHosted([self bundleIdentifier])) return YES;
     return %orig;
 }
 
 - (BOOL)isRunning {
-    if (g_hostedBundleID && [[self bundleIdentifier] isEqualToString:g_hostedBundleID]) {
-        return YES;
-    }
+    if (HFIsBundleIDHosted([self bundleIdentifier])) return YES;
     return %orig;
 }
 
@@ -343,17 +421,11 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 
 %hook FBProcessState
 
-// [稳定性修复] 原版对所有进程一律返回 taskState=2，容易干扰锁屏与系统守护进程；
-// 改为仅在匹配当前托管进程 PID（或旧版无法获取 PID 时）才返回 Running(2)
 - (int)taskState {
-    if (g_hostedBundleID) {
-        if (g_hostedPid > 0 && [self respondsToSelector:@selector(pid)]) {
-            if ([self pid] == g_hostedPid) {
-                return 2;
-            }
-            return %orig;
+    if (g_forceForegroundEnabled && g_hostedPids.count > 0 && [self respondsToSelector:@selector(pid)]) {
+        if (HFIsPidHosted([self pid])) {
+            return 2;
         }
-        return 2;
     }
     return %orig;
 }
@@ -363,64 +435,49 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 %hook FBScene
 
 - (BOOL)isActive {
-    NSString *ident = [self identifier];
-    if (ident && g_hostedBundleID && [ident containsString:g_hostedBundleID]) {
-        return YES;
-    }
+    if (HFIsSceneIdentifierHosted([self identifier])) return YES;
     return %orig;
 }
 
 - (BOOL)isForeground {
-    NSString *ident = [self identifier];
-    if (ident && g_hostedBundleID && [ident containsString:g_hostedBundleID]) {
-        return YES;
-    }
+    if (HFIsSceneIdentifierHosted([self identifier])) return YES;
     return %orig;
 }
 
 - (BOOL)isBackgrounded {
-    NSString *ident = [self identifier];
-    if (ident && g_hostedBundleID && [ident containsString:g_hostedBundleID]) {
-        return NO;
-    }
+    if (HFIsSceneIdentifierHosted([self identifier])) return NO;
     return %orig;
 }
 
 - (BOOL)isSuspended {
-    NSString *ident = [self identifier];
-    if (ident && g_hostedBundleID && [ident containsString:g_hostedBundleID]) {
-        return NO;
-    }
+    if (HFIsSceneIdentifierHosted([self identifier])) return NO;
     return %orig;
 }
 
+- (void)updateSettings:(id)settings withTransitionContext:(id)context {
+    if (HFIsSceneIdentifierHosted([self identifier])) {
+        if ([settings respondsToSelector:@selector(setBackgrounded:)]) [settings setBackgrounded:NO];
+        if ([settings respondsToSelector:@selector(setSuspended:)]) [settings setSuspended:NO];
+        if ([settings respondsToSelector:@selector(setForeground:)]) [settings setForeground:YES];
+        if ([settings respondsToSelector:@selector(setOccluded:)]) [settings setOccluded:NO];
+        if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) [settings setDeactivationReasons:0];
+    }
+    %orig(settings, context);
+}
+
 - (void)updateSettings:(id)settings withTransitionContext:(id)context completion:(id)completion {
-    NSString *ident = [self identifier];
-    if (ident && g_hostedBundleID && [ident containsString:g_hostedBundleID]) {
-        if ([settings respondsToSelector:@selector(setBackgrounded:)]) {
-            [settings setBackgrounded:NO];
-        }
-        if ([settings respondsToSelector:@selector(setSuspended:)]) {
-            [settings setSuspended:NO];
-        }
-        if ([settings respondsToSelector:@selector(setForeground:)]) {
-            [settings setForeground:YES];
-        }
-        if ([settings respondsToSelector:@selector(setOccluded:)]) {
-            [settings setOccluded:NO];
-        }
-        if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) {
-            [settings setDeactivationReasons:0];
-        }
+    if (HFIsSceneIdentifierHosted([self identifier])) {
+        if ([settings respondsToSelector:@selector(setBackgrounded:)]) [settings setBackgrounded:NO];
+        if ([settings respondsToSelector:@selector(setSuspended:)]) [settings setSuspended:NO];
+        if ([settings respondsToSelector:@selector(setForeground:)]) [settings setForeground:YES];
+        if ([settings respondsToSelector:@selector(setOccluded:)]) [settings setOccluded:NO];
+        if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) [settings setDeactivationReasons:0];
     }
     %orig(settings, context, completion);
 }
 
-// [稳定性增强] 拦截 updateSettingsWithBlock:，仅对当前小窗托管的 FBScene 保持前台活跃，
-// 替代原版对全局所有 UIMutableApplicationSceneSettings 无差别覆盖的做法，避免影响锁屏/控制中心/其他 App
 - (void)updateSettingsWithBlock:(void (^)(UIMutableApplicationSceneSettings *settings))block {
-    NSString *ident = [self identifier];
-    if (ident && g_hostedBundleID && [ident containsString:g_hostedBundleID] && block) {
+    if (HFIsSceneIdentifierHosted([self identifier]) && block) {
         %orig(^(UIMutableApplicationSceneSettings *settings) {
             block(settings);
             if ([settings respondsToSelector:@selector(setBackgrounded:)]) settings.backgrounded = NO;
@@ -439,7 +496,126 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 %end // SpringBoardHooks
 
 // ============================================================================
-// 分组二：App 侧 Hooks（保留原版多场景自定义 Scene 兜底支持；当前 plist 仅注入 SpringBoard）
+// 分组二：桌面图标长按菜单（Float -> Mini / Max）
+// ============================================================================
+static const void *kHFContextMenuPatchedKey = &kHFContextMenuPatchedKey;
+
+%group HyperIconHooks
+
+%hook SBIconView
+
+- (id)contextMenuInteraction:(id)interaction configurationForMenuAtLocation:(CGPoint)location {
+    id original = %orig(interaction, location);
+    if (!original || !g_iconMenuEnabled) return original;
+    if (objc_getAssociatedObject(original, kHFContextMenuPatchedKey)) return original;
+
+    NSString *bundleID = nil;
+    @try {
+        if ([self respondsToSelector:@selector(applicationBundleIdentifier)]) {
+            bundleID = [self applicationBundleIdentifier];
+        }
+        if (!bundleID.length && [self respondsToSelector:@selector(applicationBundleIdentifierForShortcuts)]) {
+            bundleID = [self applicationBundleIdentifierForShortcuts];
+        }
+    } @catch (__unused NSException *exception) {}
+    if (!bundleID.length || [bundleID isEqualToString:@"com.apple.springboard"]) return original;
+
+    UIMenu *(^originalActionProvider)(NSArray<UIMenuElement *> *) = nil;
+    @try {
+        originalActionProvider = [original valueForKey:@"actionProvider"];
+    } @catch (__unused NSException *exception) {
+        return original;
+    }
+
+    NSString *capturedBundleID = [bundleID copy];
+    UIMenu *(^wrappedProvider)(NSArray<UIMenuElement *> *) = ^UIMenu *(NSArray<UIMenuElement *> *suggestedActions) {
+        UIMenu *baseMenu = nil;
+        if (originalActionProvider) {
+            baseMenu = originalActionProvider(suggestedActions);
+        }
+        if (!baseMenu) {
+            baseMenu = [UIMenu menuWithTitle:@"" children:suggestedActions ?: @[]];
+        }
+
+        for (UIMenuElement *element in baseMenu.children) {
+            id elementIdentifier = nil;
+            @try { elementIdentifier = [element valueForKey:@"identifier"]; } @catch (__unused NSException *exception) {}
+            if ([elementIdentifier isEqualToString:@"com.hyperfloat.float"]) {
+                return baseMenu;
+            }
+        }
+
+        UIAction *maxAction = [UIAction actionWithTitle:@"大窗"
+                                                  image:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"]
+                                             identifier:@"com.hyperfloat.float.max"
+                                                handler:^(__kindof UIAction *action) {
+            (void)action;
+            HFFloatShortcutForBundleIdentifier(capturedBundleID, YES);
+        }];
+        UIAction *miniAction = [UIAction actionWithTitle:@"小窗"
+                                                   image:[UIImage systemImageNamed:@"pip.enter"]
+                                              identifier:@"com.hyperfloat.float.mini"
+                                                 handler:^(__kindof UIAction *action) {
+            (void)action;
+            HFFloatShortcutForBundleIdentifier(capturedBundleID, NO);
+        }];
+        UIMenu *floatMenu = [UIMenu menuWithTitle:@"Float"
+                                            image:[UIImage systemImageNamed:@"macwindow"]
+                                       identifier:@"com.hyperfloat.float"
+                                          options:0
+                                         children:@[maxAction, miniAction]];
+        NSMutableArray *children = [baseMenu.children mutableCopy] ?: [NSMutableArray array];
+        [children addObject:floatMenu];
+        return [UIMenu menuWithTitle:baseMenu.title
+                               image:baseMenu.image
+                          identifier:baseMenu.identifier
+                             options:baseMenu.options
+                            children:children];
+    };
+
+    // 原地替换 actionProvider，不新建 UIContextMenuConfiguration，避免导致 SwitchAccounts 等插件重复注入两次
+    @try {
+        [original setValue:[wrappedProvider copy] forKey:@"actionProvider"];
+        objc_setAssociatedObject(original, kHFContextMenuPatchedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } @catch (__unused NSException *exception) {}
+    return original;
+}
+
+%end
+
+%end // HyperIconHooks
+
+// ============================================================================
+// 分组三：多任务卡片长按唤起（iOS 15 & iOS 16–17）
+// ============================================================================
+%group HyperSwitcher15Hooks
+%hook SBReusableSnapshotItemContainer
+- (void)didMoveToWindow {
+    %orig;
+    HFDidMoveSwitcherCardToWindow(self);
+}
+- (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
+    if (HFIsSwitcherMenuActive()) return;
+    %orig(touches, event);
+}
+%end
+%end
+
+%group HyperSwitcher16PlusHooks
+%hook SBFluidSwitcherItemContainer
+- (void)didMoveToWindow {
+    %orig;
+    HFDidMoveSwitcherCardToWindow(self);
+}
+- (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
+    if (HFIsSwitcherMenuActive()) return;
+    %orig(touches, event);
+}
+%end
+%end
+
+// ============================================================================
+// 分组四：App 侧 Hooks（自定义 Scene 兜底支持）
 // ============================================================================
 %group AppHooks
 
@@ -602,12 +778,19 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
     }
 
     if ([bundleID hasPrefix:@"com.apple.springboard"]) {
+        g_hostedBundleIDs = [NSMutableSet set];
+        g_hostedPids = [NSMutableDictionary dictionary];
+        g_wakeAssertions = [NSMutableDictionary dictionary];
+        g_floatingShowTimestamps = [NSMutableDictionary dictionary];
+
         HFReloadPreferences();
+        POSetCameraForegroundGrantBundleIdentifier(nil);
+
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(),
             NULL,
             HFPrefsChangedCallback,
-            CFSTR("com.lf.hyperfloat/prefsChanged"),
+            (__bridge CFStringRef)HF_PREFS_CHANGED_NOTIFICATION,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately
         );
@@ -615,12 +798,26 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
             CFNotificationCenterGetDarwinNotifyCenter(),
             NULL,
             HFOpenTestWindowCallback,
-            CFSTR("com.lf.hyperfloat/openTestWindow"),
+            (__bridge CFStringRef)HF_OPEN_TEST_WIN_NOTIFICATION,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately
         );
+
         HFLog(@"Loaded in SpringBoard (iOS %@)", [UIDevice currentDevice].systemVersion);
         %init(SpringBoardHooks);
+        %init(HyperIconHooks);
+
+        NSOperatingSystemVersion ver = [NSProcessInfo processInfo].operatingSystemVersion;
+        if (ver.majorVersion == 15) {
+            %init(HyperSwitcher15Hooks);
+        } else if (ver.majorVersion >= 16) {
+            %init(HyperSwitcher16PlusHooks);
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            HFStartOrientationObserver();
+            HFApplyOrientationToWindows(g_hfActiveOrientation, 0.0, YES);
+        });
     } else {
         %init(AppHooks);
     }

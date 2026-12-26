@@ -4,6 +4,7 @@
 @interface HyperFloatingViewController : UIViewController <UIGestureRecognizerDelegate>
 
 @property (nonatomic, assign) HyperFloatingState currentState;
+@property (nonatomic, assign) UIInterfaceOrientation hyperInterfaceOrientation;
 
 // 视觉容器与手势遮罩视图（windowWrapperView 同时包裹 shellOutlineView 与 containerBlurView，确保 PP 壳永不错位残留）
 @property (nonatomic, strong) UIView *windowWrapperView;
@@ -14,6 +15,7 @@
 @property (nonatomic, strong) UIImageView *appIconView;
 
 // Scene 托管与渲染状态
+@property (nonatomic, copy) NSString *hostedBundleID;
 @property (nonatomic, strong) FBScene *hostedFBScene;
 @property (nonatomic, assign) BOOL isCustomScene;
 @property (nonatomic, copy) NSString *sceneID;
@@ -67,8 +69,13 @@
 // 锁屏自动隐藏标记（息屏/锁屏隐藏，解锁后自动恢复显示并刷新 Scene）
 @property (nonatomic, assign) BOOL hiddenForLockScreen;
 
+- (CGRect)hyperLogicalScreenBounds;
+- (CGRect)hyperPhysicalScreenBounds;
+- (void)handleOrientationChange;
+
 - (void)hostApplication:(id)app;
 - (void)switchToState:(HyperFloatingState)state animated:(BOOL)animated;
+- (void)setWindowFocusedForAssertions:(BOOL)focused;
 - (void)syncSceneFrame;
 - (void)wakeCornerArcs;
 - (void)showShellOutlineForAutoHide;

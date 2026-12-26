@@ -1,0 +1,43 @@
+#pragma once
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+
+// ── 版本与通知 ──
+#define HF_VERSION_STRING               @"1.0.6-Pre33"
+#define HF_PREFS_DOMAIN                 @"com.lf.hyperfloat"
+#define HF_PREFS_CHANGED_NOTIFICATION   @"com.lf.hyperfloat/prefsChanged"
+#define HF_OPEN_TEST_WIN_NOTIFICATION   @"com.lf.hyperfloat/openTestWindow"
+
+// ── 浮窗行为 ──
+#define HF_KEY_SINGLE_WINDOW_MODE       @"HFSingleWindowMode"
+#define HF_KEY_MAX_WINDOWS              @"HFMaxWindows"
+#define HF_KEY_SWITCHER_LONGPRESS       @"HFSwitcherLongPress"
+#define HF_KEY_ICON_MENU_ENABLED        @"HFIconMenuEnabled"
+
+// ── 外观与输入法 ──
+#define HF_KEY_CORNER_RADIUS            @"HFCornerRadius"
+#define HF_KEY_MINI_WINDOW_WIDTH        @"HFMiniWindowWidth"
+#define HF_KEY_BLUR_BACKGROUND          @"HFBlurBackground"
+#define HF_KEY_KEYBOARD_IN_WINDOW       @"keyboardInWindowEnabled"
+
+// ── 手势与触控热区 ──
+#define HF_KEY_SIDE_DOCKING             @"HFSideDocking"
+#define HF_KEY_LONG_PRESS_MENU          @"HFLongPressMenu"
+#define HF_KEY_GESTURE_ENABLED          @"HFGestureEnabled"
+
+#define HF_KEY_SHOW_TOUCH_OVERLAY       @"showTouchZoneOverlay"
+#define HF_KEY_TOP_BAR_INNER            @"topBarInnerHeight"
+#define HF_KEY_TOP_BAR_OUTER            @"topBarOuterHeight"
+#define HF_KEY_CORNER_INNER             @"cornerInnerSize"
+#define HF_KEY_CORNER_OUTER             @"cornerOuterSize"
+#define HF_KEY_BOTTOM_BAR_INNER         @"bottomBarInnerHeight"
+#define HF_KEY_BOTTOM_BAR_OUTER         @"bottomBarOuterHeight"
+#define HF_KEY_BOTTOM_BAR_WIDTH         @"bottomBarWidth"
+
+// ── 兼容性 ──
+#define HF_KEY_CAMERA_BACKGROUND        @"HFCameraBackground"
+#define HF_KEY_FORCE_FOREGROUND         @"HFForceForeground"
+#define HF_KEY_CUSTOM_SCENE             @"HFCustomScene"
+
+// ── 调试与日志 ──
+#define HF_KEY_DEBUG_LOG_ENABLED        @"debugLogEnabled"

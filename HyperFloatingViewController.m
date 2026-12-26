@@ -1,5 +1,7 @@
 #import "HyperFloatingViewController.h"
 #import "HyperFloatingWindow.h"
+#import "HyperWindowManager.h"
+#import "POCameraGrantState.h"
 #import <objc/message.h>
 #import <signal.h>
 
@@ -27,6 +29,12 @@
         self.userInteractionEnabled = YES;
         self.hidden = YES;
         _shapeLayer = [CAShapeLayer layer];
+        // 必须初始即设为 0.01 透明色（不能是默认纯黑，也不能是 clearColor/hidden=YES）：
+        // 既避免首次展开时隐式动画闪出黑块，又保证 BackBoardd 在多小窗叠加且白弧隐藏后仍能稳定命中顶层 UIWindow
+        _shapeLayer.fillColor = [UIColor colorWithWhite:0.0 alpha:0.01].CGColor;
+        _shapeLayer.strokeColor = [UIColor clearColor].CGColor;
+        _shapeLayer.lineWidth = 0.0;
+        _shapeLayer.hidden = NO;
         [self.layer addSublayer:_shapeLayer];
     }
     return self;
@@ -60,6 +68,8 @@
                             centerInWrapper.y - halfExtent,
                             halfExtent * 2.0,
                             halfExtent * 2.0);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     _shapeLayer.frame = self.bounds;
 
     CGPoint localCenter = CGPointMake(halfExtent, halfExtent);
@@ -78,6 +88,7 @@
     _strokedHitPath = stroked;
 
     _shapeLayer.path = _strokedHitPath;
+    _shapeLayer.hidden = NO;
     if (showDebugRed) {
         _shapeLayer.fillColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.34].CGColor;
         _shapeLayer.strokeColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.88].CGColor;
@@ -87,6 +98,7 @@
         _shapeLayer.strokeColor = [UIColor clearColor].CGColor;
         _shapeLayer.lineWidth = 0.0;
     }
+    [CATransaction commit];
 }
 
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
@@ -149,6 +161,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 }
 
 - (void)_prefsDidReload {
+    [self _applyAppearancePreferences];
     [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:(_currentState == HyperFloatingStateExpanded)];
     if (self.hostedFBScene && self.hostedView && !self.isPresenterFallback) {
         NSArray<UIView *> *kbdViews = nil;
@@ -160,6 +173,102 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     } else {
         [self _updateFullscreenKeyboardVisibility];
     }
+}
+
+- (void)_applyAppearancePreferences {
+    if (g_blurBackgroundEnabled) {
+        if (!self.containerBlurView.effect) {
+            self.containerBlurView.effect = [UIBlurEffect effectWithStyle:(UIBlurEffectStyle)18];
+        }
+        self.containerBlurView.backgroundColor = [UIColor clearColor];
+    } else {
+        self.containerBlurView.effect = nil;
+        self.containerBlurView.backgroundColor = [UIColor systemBackgroundColor];
+    }
+    if (_currentState == HyperFloatingStateExpanded) {
+        [self _setWindowCornerRadius:g_cornerRadius];
+    } else if (_currentState == HyperFloatingStateMini) {
+        CGRect physical = [self hyperPhysicalScreenBounds];
+        CGFloat aspect = (physical.size.width > 0.0) ? (physical.size.height / physical.size.width) : 2.16;
+        CGFloat miniW = g_miniWindowWidth;
+        CGFloat miniH = MIN(miniW * aspect, physical.size.height - 90.0);
+        CGRect f = self.miniFrame;
+        f.size = CGSizeMake(miniW, miniH);
+        f.origin.x = MAX(12.0, MIN(f.origin.x, physical.size.width - miniW - 12.0));
+        f.origin.y = MAX(54.0, MIN(f.origin.y, physical.size.height - miniH - 45.0));
+        self.miniFrame = f;
+        self.windowWrapperView.frame = f;
+        [self syncSceneFrame];
+    }
+    if (self.pillDockBtn) {
+        self.pillDockBtn.hidden = !g_sideDockingEnabled;
+    }
+}
+
+- (void)setWindowFocusedForAssertions:(BOOL)focused {
+    [self _updateForegroundAssertionsForExpanded:(focused && _currentState == HyperFloatingStateExpanded)];
+}
+
+- (CGRect)hyperLogicalScreenBounds {
+    CGRect screenBounds = [UIScreen mainScreen].bounds;
+    CGFloat shortSide = MIN(CGRectGetWidth(screenBounds), CGRectGetHeight(screenBounds));
+    CGFloat longSide  = MAX(CGRectGetWidth(screenBounds), CGRectGetHeight(screenBounds));
+    return CGRectMake(0, 0, shortSide, longSide);
+}
+
+- (CGRect)hyperPhysicalScreenBounds {
+    return [UIScreen mainScreen].bounds;
+}
+
+- (BOOL)shouldAutorotate { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
+
+- (void)handleOrientationChange {
+    if (!self.isViewLoaded) return;
+    CGRect physical = [self hyperPhysicalScreenBounds];
+    CGFloat screenW = physical.size.width;
+    CGFloat screenH = physical.size.height;
+    CGRect logical = [self hyperLogicalScreenBounds];
+    CGFloat aspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
+
+    CGFloat miniW = g_miniWindowWidth;
+    CGFloat miniH = MIN(miniW * aspect, screenH - 90.0);
+    BOOL wasLeft = (self.windowWrapperView.center.x < screenW * 0.5);
+    CGRect mini = self.miniFrame;
+    mini.size = CGSizeMake(miniW, miniH);
+    mini.origin.x = wasLeft ? 12.0 : MAX(12.0, screenW - miniW - 12.0);
+    mini.origin.y = MAX(54.0, MIN(mini.origin.y, screenH - miniH - 45.0));
+    self.miniFrame = mini;
+
+    if (_currentState == HyperFloatingStateExpanded) {
+        CGRect f = self.expandedFrame;
+        if (f.size.width > screenW * 0.94 || f.size.height > screenH * 0.90) {
+            CGFloat expW = MIN(screenW * 0.70, screenH * 0.42);
+            CGFloat expH = MIN(expW * aspect, screenH - 90.0);
+            f.size = CGSizeMake(expW, expH);
+        }
+        f.origin.x = MAX(12.0, MIN(f.origin.x, screenW - f.size.width - 12.0));
+        f.origin.y = MAX(45.0, MIN(f.origin.y, screenH - f.size.height - 45.0));
+        self.expandedFrame = f;
+        self.windowWrapperView.frame = f;
+        self.headerHandleBar.frame = CGRectMake((f.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
+        [self _layoutBottomChromeForFrame:f expanded:YES];
+        [self _updateTouchZonesForSize:f.size expanded:YES];
+    } else if (_currentState == HyperFloatingStateMini) {
+        self.windowWrapperView.frame = mini;
+        [self _layoutBottomChromeForFrame:mini expanded:NO];
+        [self _updateTouchZonesForSize:mini.size expanded:NO];
+    } else if (_currentState == HyperFloatingStateDockedLeft) {
+        CGFloat dockY = MAX(54.0, MIN(self.windowWrapperView.frame.origin.y, screenH - 48.0 - 45.0));
+        self.windowWrapperView.frame = CGRectMake(-24.0, dockY, 48.0, 48.0);
+    } else if (_currentState == HyperFloatingStateDockedRight) {
+        CGFloat dockY = MAX(54.0, MIN(self.windowWrapperView.frame.origin.y, screenH - 48.0 - 45.0));
+        self.windowWrapperView.frame = CGRectMake(screenW - 24.0, dockY, 48.0, 48.0);
+    }
+
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+    [self syncSceneFrame];
 }
 
 - (void)_clearFullscreenKeyboardViews {
@@ -453,9 +562,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
     CGFloat aspect = (screenW > 0) ? (screenH / screenW) : 2.16;
 
-    // 小窗初始尺寸：宽度 110pt，高度按屏幕纵横比计算，默认停靠右上角
-    CGFloat miniW = 110.0;
-    CGFloat miniH = miniW * aspect;
+    // 小窗初始尺寸：宽度取自设置，高度按屏幕纵横比计算，默认停靠右上角
+    CGFloat miniW = g_miniWindowWidth;
+    CGFloat miniH = MIN(miniW * aspect, screenH - 90.0);
     self.miniFrame = CGRectMake(screenW - miniW - 12.0, 70.0, miniW, miniH);
 
     // 大窗初始尺寸：屏幕宽度 70%（对照小米实测截图比例），居中显示
@@ -485,8 +594,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [_windowWrapperView addSubview:_shellOutlineView];
 
     // 毛玻璃悬浮容器（UIBlurEffectStyleSystemUltraThinMaterial = 18）
-    UIBlurEffect *blur = [UIBlurEffect effectWithStyle:(UIBlurEffectStyle)18];
+    UIBlurEffect *blur = g_blurBackgroundEnabled ? [UIBlurEffect effectWithStyle:(UIBlurEffectStyle)18] : nil;
     _containerBlurView = [[UIVisualEffectView alloc] initWithEffect:blur];
+    if (!g_blurBackgroundEnabled) {
+        _containerBlurView.backgroundColor = [UIColor systemBackgroundColor];
+    }
     _containerBlurView.frame = _windowWrapperView.bounds;
     _containerBlurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _containerBlurView.layer.masksToBounds = YES;
@@ -993,7 +1105,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                 self.hostedFBScene = nil;
             }
             self.isCustomScene = NO;
-            FBScene *natural = [self findExistingSceneForBundleID:g_hostedBundleID application:nil];
+            FBScene *natural = [self findExistingSceneForBundleID:self.hostedBundleID application:nil];
             if (natural) {
                 [self setupHostedScene:natural isCustom:NO maxAttempts:10];
             } else {
@@ -1008,8 +1120,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     self.retryCount += 1;
 
     // 若当前在用自定义 Scene，重试期间如果系统自然 Scene 已就绪，则优先切回自然 Scene
-    if (self.isCustomScene && g_hostedBundleID) {
-        FBScene *natural = [self findExistingSceneForBundleID:g_hostedBundleID application:nil];
+    if (self.isCustomScene && self.hostedBundleID) {
+        FBScene *natural = [self findExistingSceneForBundleID:self.hostedBundleID application:nil];
         if (natural) {
             HFLog(@"Switching from custom scene to natural scene: %@", natural.identifier);
             if (self.hostedFBScene) {
@@ -1182,7 +1294,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         [sm enumerateScenesWithBlock:^(FBScene *scene) {
             if (![scene respondsToSelector:@selector(identifier)]) return;
             NSString *ident = scene.identifier;
-            if (!ident || ![ident containsString:bundleID]) return;
+            if (!ident || ![ident containsString:bundleID] || [ident containsString:@"hypercc"]) return;
+            if ([scene respondsToSelector:@selector(isValid)] && ![scene isValid]) return;
 
             // 评分优先匹配 "bundleID-" 前缀的主场景，且有效/活跃/前台加权
             NSInteger score = [ident hasPrefix:[bundleID stringByAppendingString:@"-"]] ? 100 : 10;
@@ -1252,6 +1365,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 }
 
 - (FBScene *)createCustomSceneForApp:(id)app bundleID:(NSString *)bundleID {
+    if (!g_customSceneEnabled) return nil;
     self.isCustomScene = YES;
 
     Class rbsIdCls     = NSClassFromString(@"RBSProcessIdentity");
@@ -1277,7 +1391,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         RBSProcessHandle *handle = [handleCls handleForPredicate:predicate error:nil];
         if (handle) {
             self.hostedPid = [handle pid];
-            g_hostedPid = self.hostedPid;
+            if (bundleID.length && self.hostedPid > 0) {
+                g_hostedPids[bundleID] = @(self.hostedPid);
+            }
             if ([handle respondsToSelector:@selector(auditToken)] && [procMgr respondsToSelector:@selector(registerProcessForAuditToken:)]) {
                 audit_token_t token = [handle auditToken];
                 [procMgr registerProcessForAuditToken:token];
@@ -1299,7 +1415,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         UIMutableApplicationSceneSettings *settings = [[settingsCls alloc] init];
         settings.canShowAlerts = YES;
         if (cornerCls) {
-            id cornerConfig = [[cornerCls alloc] initWithTopLeft:24.0 bottomLeft:24.0 bottomRight:24.0 topRight:24.0];
+            id cornerConfig = [[cornerCls alloc] initWithTopLeft:g_cornerRadius bottomLeft:g_cornerRadius bottomRight:g_cornerRadius topRight:g_cornerRadius];
             [settings setCornerRadiusConfiguration:cornerConfig];
         }
         [settings setDisplayConfiguration:[[UIScreen mainScreen] displayConfiguration]];
@@ -1357,12 +1473,20 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         self.hostedFBScene = nil;
     }
 
-    // 释放 RunningBoard 强制唤醒/保活断言
-    if (g_wakeAssertion) {
-        @try {
-            [g_wakeAssertion invalidate];
-        } @catch (__unused NSException *e) {}
-        g_wakeAssertion = nil;
+    // 释放本窗口对应的 RunningBoard 强制唤醒/保活断言与全局登记
+    if (self.hostedBundleID.length > 0) {
+        NSString *oldBid = self.hostedBundleID;
+        id oldAssertion = g_wakeAssertions[oldBid];
+        if (oldAssertion) {
+            @try { [oldAssertion invalidate]; } @catch (__unused NSException *e) {}
+            [g_wakeAssertions removeObjectForKey:oldBid];
+        }
+        [g_hostedBundleIDs removeObject:oldBid];
+        [g_hostedPids removeObjectForKey:oldBid];
+        NSString *grantedBid = POCameraForegroundGrantBundleIdentifier();
+        if ([grantedBid isEqualToString:oldBid]) {
+            POSetCameraForegroundGrantBundleIdentifier(nil);
+        }
     }
 
     self.retryCount = 0;
@@ -1370,22 +1494,37 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     self.isPresenterFallback = NO;
     self.isCustomScene = NO;
     self.sceneID = nil;
+    self.hostedBundleID = nil;
 
     if (!app) {
-        g_hostedBundleID = nil;
-        g_hostedPid = 0;
         self.hostedPid = 0;
         HFLog(@"hostApplication:nil -> cleared floating state");
         return;
     }
 
     NSString *bundleID = [app bundleIdentifier];
-    g_hostedBundleID = bundleID;
+    self.hostedBundleID = bundleID;
+    if (bundleID.length > 0) {
+        [g_hostedBundleIDs addObject:bundleID];
+        if (g_cameraBackgroundEnabled) {
+            POSetCameraForegroundGrantBundleIdentifier(bundleID);
+        }
+    }
 
-    // 加载 App 图标作为启动遮罩与贴边图标
-    if (bundleID) {
-        UIImage *icon = [UIImage _applicationIconImageForBundleIdentifier:bundleID format:2 scale:[UIScreen mainScreen].scale];
-        self.appIconView.image = icon;
+    // 后台异步加载 App 图标作为启动遮罩与贴边图标，避免冷启动图标 I/O 阻塞主线程动画
+    if (bundleID.length > 0) {
+        NSString *bidCopy = [bundleID copy];
+        CGFloat iconScale = [UIScreen mainScreen].scale;
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            UIImage *icon = [UIImage _applicationIconImageForBundleIdentifier:bidCopy format:2 scale:iconScale];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf && [strongSelf.hostedBundleID isEqualToString:bidCopy]) {
+                    strongSelf.appIconView.image = icon;
+                }
+            });
+        });
     }
 
     // 获取目标进程 PID
@@ -1399,10 +1538,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         }
     }
     self.hostedPid = pid;
-    g_hostedPid = pid;
+    if (bundleID.length > 0 && pid > 0) {
+        g_hostedPids[bundleID] = @(pid);
+    }
 
     // 通过 RunningBoard Assertion + SIGCONT 强制唤醒并防止目标 App 被系统挂起
-    if (pid > 0) {
+    if (pid > 0 && g_forceForegroundEnabled) {
         @try {
             Class targetCls = NSClassFromString(@"RBSTarget");
             Class assertCls = NSClassFromString(@"RBSAssertion");
@@ -1414,11 +1555,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                 if (attr) [attrs addObject:attr];
                 if (target && attrs.count > 0) {
                     RBSAssertion *assertion = [[assertCls alloc] initWithExplanation:@"HyperCC_ForceWakeApp" target:target attributes:attrs];
-                    g_wakeAssertion = assertion;
                     NSError *err = nil;
                     [assertion acquireWithError:&err];
                     if (err) {
                         HFLog(@"RBSAssertion acquire error: %@", err);
+                    } else if (bundleID.length > 0) {
+                        g_wakeAssertions[bundleID] = assertion;
                     }
                 }
             }
@@ -1435,20 +1577,20 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         return;
     }
 
-    // 若未找到自然 Scene，检查是否当前前台 App 并尝试自定义 Scene 回退
-    UIApplication *sharedApp = [UIApplication sharedApplication];
-    id frontApp = nil;
-    if ([sharedApp respondsToSelector:@selector(_accessibilityFrontMostApplication)]) {
-        frontApp = [sharedApp _accessibilityFrontMostApplication];
-    }
-
-    if (frontApp && [[frontApp bundleIdentifier] isEqualToString:bundleID]) {
-        FBScene *custom = [self createCustomSceneForApp:app bundleID:bundleID];
-        if (custom) {
-            [self setupHostedScene:custom isCustom:YES maxAttempts:3];
-            return;
+    // 冷启动 App 尚未生成自然 Scene：先尝试促使主 Scene 创建并异步轮询等待真正的自然 Scene（避免过早创建无法渲染的 hypercc 自定义 Scene）
+    @try {
+        if ([app respondsToSelector:@selector(mainSceneHandle)]) {
+            id handle = [app mainSceneHandle];
+            if (handle) {
+                if ([handle respondsToSelector:@selector(_createSceneIfNeeded)]) {
+                    ((void (*)(id, SEL))objc_msgSend)(handle, @selector(_createSceneIfNeeded));
+                }
+                if ([handle respondsToSelector:@selector(_activateSceneIfNeeded)]) {
+                    ((void (*)(id, SEL))objc_msgSend)(handle, @selector(_activateSceneIfNeeded));
+                }
+            }
         }
-    }
+    } @catch (__unused NSException *e) {}
 
     FBScene *retryExisting = [self findExistingSceneForBundleID:bundleID application:app];
     if (retryExisting) {
@@ -1456,10 +1598,79 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         return;
     }
 
-    FBScene *fallbackCustom = [self createCustomSceneForApp:app bundleID:bundleID];
-    if (fallbackCustom) {
-        [self setupHostedScene:fallbackCustom isCustom:YES maxAttempts:4];
+    // 异步持续轮询等待进程与自然 Scene 出现（最长 3 秒），期间展示图标占位
+    [self _retryAcquireColdSceneForBundleID:bundleID application:app attempt:0];
+}
+
+- (void)_retryAcquireColdSceneForBundleID:(NSString *)bundleID application:(id)app attempt:(NSInteger)attempt {
+    if (!bundleID.length || ![self.hostedBundleID isEqualToString:bundleID] || self.hostedFBScene != nil || attempt >= 30) {
+        return;
     }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || ![strongSelf.hostedBundleID isEqualToString:bundleID] || strongSelf.hostedFBScene != nil) {
+            return;
+        }
+        // 更新刚启动出来的 PID 并补挂 RunningBoard 保活
+        if (strongSelf.hostedPid <= 0 && app) {
+            pid_t pid = 0;
+            if ([app respondsToSelector:@selector(pid)]) pid = [app pid];
+            else if ([app respondsToSelector:@selector(processState)]) {
+                id ps = [app processState];
+                if (ps && [ps respondsToSelector:@selector(pid)]) pid = [ps pid];
+            }
+            if (pid > 0) {
+                strongSelf.hostedPid = pid;
+                g_hostedPids[bundleID] = @(pid);
+                if (g_forceForegroundEnabled) {
+                    @try {
+                        Class targetCls = NSClassFromString(@"RBSTarget");
+                        Class assertCls = NSClassFromString(@"RBSAssertion");
+                        Class attrCls   = NSClassFromString(@"RBSLegacyAttribute");
+                        if (targetCls && assertCls && attrCls) {
+                            id target = [targetCls targetWithPid:pid];
+                            id attr = [attrCls attributeWithReason:10004 flags:0x1f];
+                            if (target && attr) {
+                                RBSAssertion *assertion = [[assertCls alloc] initWithExplanation:@"HyperCC_ForceWakeApp" target:target attributes:@[attr]];
+                                NSError *err = nil;
+                                [assertion acquireWithError:&err];
+                                if (!err) g_wakeAssertions[bundleID] = assertion;
+                            }
+                        }
+                    } @catch (__unused NSException *e) {}
+                }
+                kill(pid, SIGCONT);
+            }
+        }
+        // 周期性促使主场景激活（冷启动首 1 秒内最有效）
+        if ((attempt == 2 || attempt == 5 || attempt == 10) && app) {
+            @try {
+                if ([app respondsToSelector:@selector(mainSceneHandle)]) {
+                    id handle = [app mainSceneHandle];
+                    if (handle) {
+                        if ([handle respondsToSelector:@selector(_createSceneIfNeeded)]) {
+                            ((void (*)(id, SEL))objc_msgSend)(handle, @selector(_createSceneIfNeeded));
+                        }
+                        if ([handle respondsToSelector:@selector(_activateSceneIfNeeded)]) {
+                            ((void (*)(id, SEL))objc_msgSend)(handle, @selector(_activateSceneIfNeeded));
+                        }
+                    }
+                }
+            } @catch (__unused NSException *e) {}
+            UIApplication *sb = [UIApplication sharedApplication];
+            if ([sb respondsToSelector:@selector(launchApplicationWithIdentifier:suspended:)]) {
+                [sb launchApplicationWithIdentifier:bundleID suspended:YES];
+            }
+        }
+        FBScene *existing = [strongSelf findExistingSceneForBundleID:bundleID application:app];
+        if (existing) {
+            HFLog(@"Cold-start natural scene ready after %ld ticks: %@", (long)attempt, existing.identifier);
+            [strongSelf setupHostedScene:existing isCustom:NO maxAttempts:10];
+            return;
+        }
+        [strongSelf _retryAcquireColdSceneForBundleID:bundleID application:app attempt:attempt + 1];
+    });
 }
 
 #pragma mark - 画面等比缩放同步
@@ -1559,8 +1770,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         case HyperFloatingStateExpanded:
             targetFrame = self.expandedFrame;
             targetAlpha = 1.0;
-            targetRadius = 28.0;
-            showIconMask = NO;
+            targetRadius = g_cornerRadius;
+            // 若真实画面尚未注入，大窗同样先展示 App 图标遮罩，画面就绪后再平滑淡出渐变
+            showIconMask = (self.hostedView == nil);
             break;
     }
 
@@ -1588,7 +1800,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
         self.headerHandleBar.frame = CGRectMake((targetFrame.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
         [self _layoutBottomChromeForFrame:targetFrame expanded:(state == HyperFloatingStateExpanded)];
-        [self _updateTouchZonesForSize:targetFrame.size expanded:(state == HyperFloatingStateExpanded)];
+        [UIView performWithoutAnimation:^{
+            [self _updateTouchZonesForSize:targetFrame.size expanded:(state == HyperFloatingStateExpanded)];
+        }];
         if (state != HyperFloatingStateMini) {
             self.shellOutlineView.alpha = 0.0;
         }
@@ -1598,7 +1812,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         self.contentView.alpha = showIconMask ? 0.0 : 1.0;
 
         if (showIconMask) {
-            CGFloat iconSize = (state == HyperFloatingStateMini) ? 52.0 : (MIN(targetFrame.size.width, targetFrame.size.height) - 4.0);
+            CGFloat iconSize = (state == HyperFloatingStateExpanded) ? 68.0
+                             : ((state == HyperFloatingStateMini) ? 52.0
+                                : (MIN(targetFrame.size.width, targetFrame.size.height) - 4.0));
             CGFloat iconX = (targetFrame.size.width - iconSize) * 0.5;
             CGFloat iconY = (targetFrame.size.height - iconSize) * 0.5;
             self.appIconView.frame = CGRectMake(iconX, iconY, iconSize, iconSize);
@@ -1626,8 +1842,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     void (^completion)(BOOL) = ^(BOOL finished) {
         if (state == HyperFloatingStateHidden) {
-            [HyperFloatingWindow sharedInstance].hidden = YES;
-            [self hostApplication:nil];
+            HyperFloatingWindow *win = (HyperFloatingWindow *)self.view.window;
+            if (win) {
+                [[HyperWindowManager sharedManager] removeWindow:win];
+            } else {
+                [self hostApplication:nil];
+            }
         }
     };
 
@@ -1657,6 +1877,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 #pragma mark - 长按缩放反馈
 
 - (void)handleLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (!g_longPressMenuEnabled) return;
     if (_currentState != HyperFloatingStateMini && _currentState != HyperFloatingStateExpanded) {
         return;
     }
@@ -1925,7 +2146,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     } completion:^(BOOL finished) {
         weakSelf.windowWrapperView.transform = CGAffineTransformIdentity;
         weakSelf.appIconView.alpha = 0.0;
-        [HyperFloatingWindow sharedInstance].hidden = YES;
+        HyperFloatingWindow *win = (HyperFloatingWindow *)weakSelf.view.window;
+        if (win) {
+            [[HyperWindowManager sharedManager] removeWindow:win];
+        }
     }];
 }
 
@@ -1937,19 +2161,20 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self _invalidateForegroundAssertions];
     [self _invalidateKeyboardExtensionAssertions];
     [self _hidePillImmediately];
-    [HyperFloatingWindow sharedInstance].hidden = YES;
+    self.view.window.hidden = YES;
 }
 
 - (void)_refreshHostedSceneAfterUnlock {
     if (_currentState == HyperFloatingStateHidden || self.hiddenForLockScreen) return;
-    NSString *bundleID = g_hostedBundleID;
+    NSString *bundleID = self.hostedBundleID;
     if (bundleID.length == 0) return;
 
     // 1. 重新申请 RunningBoard 保活断言并 SIGCONT 唤醒可能被息屏挂起的进程
-    if (self.hostedPid > 0) {
-        if (g_wakeAssertion) {
-            @try { [g_wakeAssertion invalidate]; } @catch (__unused NSException *e) {}
-            g_wakeAssertion = nil;
+    if (self.hostedPid > 0 && g_forceForegroundEnabled) {
+        id oldAssertion = g_wakeAssertions[bundleID];
+        if (oldAssertion) {
+            @try { [oldAssertion invalidate]; } @catch (__unused NSException *e) {}
+            [g_wakeAssertions removeObjectForKey:bundleID];
         }
         @try {
             Class targetCls = NSClassFromString(@"RBSTarget");
@@ -1962,9 +2187,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                     RBSAssertion *assertion = [[assertCls alloc] initWithExplanation:@"HyperCC_ForceWakeApp"
                                                                               target:target
                                                                           attributes:@[attr]];
-                    g_wakeAssertion = assertion;
                     NSError *err = nil;
                     [assertion acquireWithError:&err];
+                    if (!err) {
+                        g_wakeAssertions[bundleID] = assertion;
+                    }
                 }
             }
         } @catch (__unused NSException *e) {}
@@ -2001,13 +2228,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     if (!self.hiddenForLockScreen || _currentState == HyperFloatingStateHidden) return;
     self.hiddenForLockScreen = NO;
 
-    HyperFloatingWindow *win = [HyperFloatingWindow sharedInstance];
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]] && scene.activationState == UISceneActivationStateForegroundActive) {
-            win.windowScene = (UIWindowScene *)scene;
-            break;
-        }
-    }
+    HyperFloatingWindow *win = (HyperFloatingWindow *)self.view.window;
+    [win ensureBoundToMainScene];
 
     // 先唤醒并刷新 FBScene；缓冲 0.25s 期间保持窗口完全隐藏（屏幕绝不留小点），再从零透明度柔和弹大
     [self _refreshHostedSceneAfterUnlock];
@@ -2018,7 +2240,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         if (!strongSelf || strongSelf.hiddenForLockScreen || strongSelf.currentState == HyperFloatingStateHidden) {
             return;
         }
-        HyperFloatingWindow *w = [HyperFloatingWindow sharedInstance];
+        HyperFloatingWindow *w = (HyperFloatingWindow *)strongSelf.view.window;
         strongSelf.windowWrapperView.alpha = 0.0;
         strongSelf.windowWrapperView.transform = CGAffineTransformMakeScale(0.18, 0.18);
         strongSelf.bottomLeftArcView.alpha = 0.0;
@@ -2213,12 +2435,14 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
 - (void)_pillDockTapped:(id)sender {
     [self _hidePillImmediately];
+    if (!g_sideDockingEnabled) return;
     CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
     CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
-    // 记录进入贴边前的形态为大窗，并以大窗顶部 Y 为基准
     _stateBeforeDock = HyperFloatingStateExpanded;
+    CGFloat proposedCenterY = self.windowWrapperView.center.y;
+    CGFloat resolvedCenterY = [[HyperWindowManager sharedManager] resolveDockedYForWindow:(HyperFloatingWindow *)self.view.window proposedCenterY:proposedCenterY];
     CGRect mini = self.miniFrame;
-    mini.origin.y = MAX(54.0, MIN(self.windowWrapperView.frame.origin.y, screenH - 48.0 - 45.0));
+    mini.origin.y = MAX(54.0, MIN(resolvedCenterY - 24.0, screenH - 48.0 - 45.0));
     self.miniFrame = mini;
     HyperFloatingState dockState = (self.windowWrapperView.center.x < screenW * 0.5)
         ? HyperFloatingStateDockedLeft
@@ -2241,10 +2465,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
 - (void)_expandToFullscreen {
     [self _hidePillImmediately];
-    NSString *bundleID = g_hostedBundleID;
+    NSString *bundleID = [self.hostedBundleID copy];
     HFLog(@"_expandToFullscreen: returning to fullscreen for %@", bundleID);
 
-    // 先解除托管视图与全局状态，防止重回全屏时与关闭动画竞争导致黑屏
+    // 先解除托管视图与全局状态，防止重回全屏时与关闭动画竞争导致黑屏/重播动画
     [self hostApplication:nil];
     [self switchToState:HyperFloatingStateHidden animated:YES];
 
@@ -2653,17 +2877,19 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         // 3) 明确是横向甩而非向上拖（|vx| > |vy| * 1.4）。
         // 否则平滑平移回屏幕内安全位置，杜绝向上拖时误触贴边
         BOOL isHorizontalFlick = (fabs(velocity.x) > fabs(velocity.y) * 1.4);
-        if (curX < 18.0 && velocity.x < -680.0 && isHorizontalFlick) {
+        if (g_sideDockingEnabled && curX < 18.0 && velocity.x < -680.0 && isHorizontalFlick) {
             _stateBeforeDock = HyperFloatingStateExpanded;
-            CGFloat dockY = MAX(54.0, MIN(curY, screenH - 52.0 - 45.0));
+            CGFloat resolvedY = [[HyperWindowManager sharedManager] resolveDockedYForWindow:(HyperFloatingWindow *)self.view.window proposedCenterY:curY + 26.0];
+            CGFloat dockY = MAX(54.0, MIN(resolvedY - 26.0, screenH - 52.0 - 45.0));
             CGRect mini = self.miniFrame;
             mini.origin.y = MAX(54.0, MIN(dockY, screenH - mini.size.height - 45.0));
             self.miniFrame = mini;
             nextState = HyperFloatingStateDockedLeft;
             targetFrame = CGRectMake(-26.0, dockY, 52.0, 52.0);
-        } else if (curX > screenW - curW - 18.0 && velocity.x > 680.0 && isHorizontalFlick) {
+        } else if (g_sideDockingEnabled && curX > screenW - curW - 18.0 && velocity.x > 680.0 && isHorizontalFlick) {
             _stateBeforeDock = HyperFloatingStateExpanded;
-            CGFloat dockY = MAX(54.0, MIN(curY, screenH - 52.0 - 45.0));
+            CGFloat resolvedY = [[HyperWindowManager sharedManager] resolveDockedYForWindow:(HyperFloatingWindow *)self.view.window proposedCenterY:curY + 26.0];
+            CGFloat dockY = MAX(54.0, MIN(resolvedY - 26.0, screenH - 52.0 - 45.0));
             CGRect mini = self.miniFrame;
             mini.origin.y = MAX(54.0, MIN(dockY, screenH - mini.size.height - 45.0));
             self.miniFrame = mini;
@@ -2706,21 +2932,23 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         // 必须已到边缘（< 18pt）、仍具足够横向甩力（|velocity.x| > 680）且横向为主（|vx| > |vy| * 1.4）才变单图标；
         // 已在贴边态的图标允许平滑左右换边或上下调整
         BOOL isHorizontalFlick = (fabs(velocity.x) > fabs(velocity.y) * 1.4);
-        BOOL shouldDockLeft = (_currentState == HyperFloatingStateMini)
+        BOOL shouldDockLeft = g_sideDockingEnabled && ((_currentState == HyperFloatingStateMini)
             ? (curX < 18.0 && velocity.x < -680.0 && isHorizontalFlick)
-            : (projectedX < 15.0);
-        BOOL shouldDockRight = (_currentState == HyperFloatingStateMini)
+            : (projectedX < 15.0));
+        BOOL shouldDockRight = g_sideDockingEnabled && ((_currentState == HyperFloatingStateMini)
             ? (curX > screenW - curW - 18.0 && velocity.x > 680.0 && isHorizontalFlick)
-            : (projectedX > screenW - curW - 15.0);
+            : (projectedX > screenW - curW - 15.0));
 
         if (shouldDockLeft) {
             if (_currentState == HyperFloatingStateMini) {
                 _stateBeforeDock = HyperFloatingStateMini;
             }
             CGFloat dockSize = (_stateBeforeDock == HyperFloatingStateExpanded) ? 52.0 : 48.0;
-            CGFloat dockY = (_currentState == HyperFloatingStateMini)
-                ? MAX(54.0, MIN(projectedY + curH * 0.5 - dockSize * 0.5, screenH - dockSize - 45.0))
-                : MAX(54.0, MIN(projectedY, screenH - dockSize - 45.0));
+            CGFloat rawCenterY = (_currentState == HyperFloatingStateMini)
+                ? (projectedY + curH * 0.5)
+                : (projectedY + dockSize * 0.5);
+            CGFloat resolvedCenterY = [[HyperWindowManager sharedManager] resolveDockedYForWindow:(HyperFloatingWindow *)self.view.window proposedCenterY:rawCenterY];
+            CGFloat dockY = MAX(54.0, MIN(resolvedCenterY - dockSize * 0.5, screenH - dockSize - 45.0));
             nextState = HyperFloatingStateDockedLeft;
             targetFrame = CGRectMake(-dockSize * 0.5, dockY, dockSize, dockSize);
         } else if (shouldDockRight) {
@@ -2728,9 +2956,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                 _stateBeforeDock = HyperFloatingStateMini;
             }
             CGFloat dockSize = (_stateBeforeDock == HyperFloatingStateExpanded) ? 52.0 : 48.0;
-            CGFloat dockY = (_currentState == HyperFloatingStateMini)
-                ? MAX(54.0, MIN(projectedY + curH * 0.5 - dockSize * 0.5, screenH - dockSize - 45.0))
-                : MAX(54.0, MIN(projectedY, screenH - dockSize - 45.0));
+            CGFloat rawCenterY = (_currentState == HyperFloatingStateMini)
+                ? (projectedY + curH * 0.5)
+                : (projectedY + dockSize * 0.5);
+            CGFloat resolvedCenterY = [[HyperWindowManager sharedManager] resolveDockedYForWindow:(HyperFloatingWindow *)self.view.window proposedCenterY:rawCenterY];
+            CGFloat dockY = MAX(54.0, MIN(resolvedCenterY - dockSize * 0.5, screenH - dockSize - 45.0));
             nextState = HyperFloatingStateDockedRight;
             targetFrame = CGRectMake(screenW - dockSize * 0.5, dockY, dockSize, dockSize);
         } else {
@@ -2804,7 +3034,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             self.containerBlurView.layer.borderWidth = 1.0 / [UIScreen mainScreen].scale;
             self.containerBlurView.layer.borderColor = [self adaptiveBorderColor].CGColor;
         } else {
-            [self _setWindowCornerRadius:(nextState == HyperFloatingStateMini) ? 20.0 : 28.0];
+            [self _setWindowCornerRadius:(nextState == HyperFloatingStateMini) ? 20.0 : g_cornerRadius];
             if (nextState != HyperFloatingStateMini) {
                 self.shellOutlineView.alpha = 0.0;
             }

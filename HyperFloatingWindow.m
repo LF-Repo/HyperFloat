@@ -1,140 +1,222 @@
 #import "HyperFloatingWindow.h"
 #import "HyperFloatingViewController.h"
+#import "HyperWindowManager.h"
 #import "HyperFloatCommon.h"
+#import <objc/message.h>
+
+@interface HyperFloatingWindow ()
+@property (nonatomic, assign) NSUInteger orientationGeneration;
+@end
+
+static BOOL HFValidOrientation(UIInterfaceOrientation orientation) {
+    return orientation == UIInterfaceOrientationPortrait ||
+           orientation == UIInterfaceOrientationPortraitUpsideDown ||
+           orientation == UIInterfaceOrientationLandscapeLeft ||
+           orientation == UIInterfaceOrientationLandscapeRight;
+}
 
 @implementation HyperFloatingWindow
 
-+ (instancetype)sharedInstance {
-    static HyperFloatingWindow *instance = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        instance = [[HyperFloatingWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-        // 层级高于状态栏 500，保证悬浮窗始终浮在普通 App 之上
-        instance.windowLevel = UIWindowLevelStatusBar + 500.0;
-        instance.backgroundColor = [UIColor clearColor];
-        instance.hidden = YES;
-        instance.opaque = NO;
-        instance.rootViewController = [[HyperFloatingViewController alloc] init];
-        HFLog(@"HyperFloatingWindow sharedInstance created (level=%.1f)", instance.windowLevel);
-    });
-    return instance;
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.windowLevel = UIWindowLevelStatusBar + 500.0;
+        self.backgroundColor = [UIColor clearColor];
+        self.hidden = YES;
+        self.opaque = NO;
+        self.hyperInterfaceOrientation = UIInterfaceOrientationPortrait;
+        HyperFloatingViewController *vc = [[HyperFloatingViewController alloc] init];
+        self.rootViewController = vc;
+        self.hyperVC = vc;
+    }
+    return self;
 }
 
-/**
- * 触摸穿透核心逻辑：
- * - 当点击点落在 containerBlurView 区域内时，由悬浮窗接管事件（确保小窗内可操作/拖动）；
- * - 当点击点落在小窗外部的透明背景区域时，返回 nil 将触摸透传给下层 SpringBoard / 底层 App。
- */
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hitView = [super hitTest:point withEvent:event];
-    HyperFloatingViewController *vc = (HyperFloatingViewController *)self.rootViewController;
-
-    if (vc && !self.isHidden && self.alpha > 0.01) {
-        if (vc.currentState == HyperFloatingStateExpanded && !vc.isPillVisible) {
-            // 对 4 个真实触控热区视图做精确命中检测：左右底角使用弧形带 pointInside:（非正方形）
-            if (!vc.bottomLeftCornerOverlay.hidden) {
-                CGPoint ptLeft = [vc.bottomLeftCornerOverlay convertPoint:point fromView:self];
-                if ([vc.bottomLeftCornerOverlay pointInside:ptLeft withEvent:event]) {
-                    [vc wakeCornerArcs];
-                    return vc.bottomLeftCornerOverlay;
-                }
-            }
-            if (!vc.bottomRightCornerOverlay.hidden) {
-                CGPoint ptRight = [vc.bottomRightCornerOverlay convertPoint:point fromView:self];
-                if ([vc.bottomRightCornerOverlay pointInside:ptRight withEvent:event]) {
-                    [vc wakeCornerArcs];
-                    return vc.bottomRightCornerOverlay;
-                }
-            }
-            CGPoint ptInWrapper = [vc.windowWrapperView convertPoint:point fromView:self];
-            if (!vc.bottomTouchOverlay.hidden && CGRectContainsPoint(vc.bottomTouchOverlay.frame, ptInWrapper)) {
-                return vc.bottomTouchOverlay;
-            }
-            if (!vc.topTouchOverlay.hidden && CGRectContainsPoint(vc.topTouchOverlay.frame, ptInWrapper)) {
-                return vc.topTouchOverlay;
-            }
-        }
-
-        if (CGRectContainsPoint(vc.windowWrapperView.frame, point)) {
-            if (!hitView || hitView == self || hitView == self.rootViewController.view) {
-                return self.rootViewController.view;
-            }
-            return hitView;
-        }
+- (void)_bringToFrontIfNeeded {
+    if (g_singleWindowMode) return;
+    HyperWindowManager *mgr = [HyperWindowManager sharedManager];
+    if (mgr.windows.count > 1 && mgr.windows.lastObject != self) {
+        [mgr bringWindowToFront:self];
     }
+}
 
-    if (hitView == self.rootViewController.view || hitView == self) {
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    HyperFloatingViewController *vc = self.hyperVC ?: (HyperFloatingViewController *)self.rootViewController;
+    if (!vc || self.isHidden || self.alpha <= 0.01) {
         return nil;
     }
-    return hitView;
+
+    UIView *hitView = [super hitTest:point withEvent:event];
+
+    if (vc.currentState == HyperFloatingStateExpanded && !vc.isPillVisible) {
+        if (!vc.bottomLeftCornerOverlay.hidden) {
+            CGPoint ptLeft = [vc.bottomLeftCornerOverlay convertPoint:point fromView:self];
+            if ([vc.bottomLeftCornerOverlay pointInside:ptLeft withEvent:event]) {
+                [self _bringToFrontIfNeeded];
+                [vc wakeCornerArcs];
+                return vc.bottomLeftCornerOverlay;
+            }
+        }
+        if (!vc.bottomRightCornerOverlay.hidden) {
+            CGPoint ptRight = [vc.bottomRightCornerOverlay convertPoint:point fromView:self];
+            if ([vc.bottomRightCornerOverlay pointInside:ptRight withEvent:event]) {
+                [self _bringToFrontIfNeeded];
+                [vc wakeCornerArcs];
+                return vc.bottomRightCornerOverlay;
+            }
+        }
+        CGPoint ptInWrapper = [vc.windowWrapperView convertPoint:point fromView:self];
+        if (!vc.bottomTouchOverlay.hidden && CGRectContainsPoint(vc.bottomTouchOverlay.frame, ptInWrapper)) {
+            [self _bringToFrontIfNeeded];
+            return vc.bottomTouchOverlay;
+        }
+        if (!vc.topTouchOverlay.hidden && CGRectContainsPoint(vc.topTouchOverlay.frame, ptInWrapper)) {
+            [self _bringToFrontIfNeeded];
+            return vc.topTouchOverlay;
+        }
+    }
+
+    if (CGRectContainsPoint(vc.windowWrapperView.frame, point)) {
+        [self _bringToFrontIfNeeded];
+        if (!hitView || hitView == self || hitView == self.rootViewController.view) {
+            return self.rootViewController.view;
+        }
+        return hitView;
+    }
+
+    // 落在全屏键盘宿主容器上（非透明区域）也应响应并置顶当前窗口
+    if (hitView && hitView != self.rootViewController.view && hitView != self) {
+        [self _bringToFrontIfNeeded];
+        return hitView;
+    }
+
+    return nil;
 }
 
-/**
- * 绑定前台激活的 UIWindowScene 并以小窗模式展示指定 App（默认固定在左上角或右上角）
- */
+- (void)ensureBoundToMainScene {
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *best = nil;
+        UIWindowScene *fallback = nil;
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            NSString *identifier = ws.session.persistentIdentifier ?: @"";
+            NSString *role = ws.session.role ?: @"";
+            NSString *cls = NSStringFromClass(ws.class);
+            NSString *lower = [[identifier stringByAppendingFormat:@" %@ %@", role, cls] lowercaseString];
+            if ([lower containsString:@"systemaperture"] || [lower containsString:@"keyboard"]) continue;
+            if ([lower containsString:@"springboard"]) {
+                best = ws;
+                break;
+            }
+            if ([cls isEqualToString:@"SBWindowScene"] && !best) best = ws;
+            if (ws.activationState == UISceneActivationStateForegroundActive && !fallback) {
+                fallback = ws;
+            }
+        }
+        UIWindowScene *scene = best ?: fallback;
+        if (scene && self.windowScene != scene) {
+            self.windowScene = scene;
+        }
+        if (scene) {
+            CGRect bounds = scene.coordinateSpace.bounds;
+            if (!CGRectIsEmpty(bounds)) self.frame = bounds;
+        }
+    }
+}
+
+- (BOOL)applyInterfaceOrientation:(UIInterfaceOrientation)orientation duration:(NSTimeInterval)duration force:(BOOL)force {
+    if (!HFValidOrientation(orientation)) return NO;
+    BOOL changed = (self.hyperInterfaceOrientation != orientation);
+    if (!force && !changed) {
+        [self setNeedsLayout];
+        [self.rootViewController.view setNeedsLayout];
+        [self.rootViewController.view layoutIfNeeded];
+        return YES;
+    }
+
+    self.hyperInterfaceOrientation = orientation;
+    self.hyperVC.hyperInterfaceOrientation = orientation;
+    NSUInteger generation = ++self.orientationGeneration;
+    SEL rotateSelector = NSSelectorFromString(@"_rotateWindowToOrientation:updateStatusBar:duration:skipCallbacks:");
+
+    [self ensureBoundToMainScene];
+    if ([self respondsToSelector:rotateSelector]) {
+        void (*rotateIMP)(id, SEL, UIInterfaceOrientation, BOOL, NSTimeInterval, BOOL) =
+            (void (*)(id, SEL, UIInterfaceOrientation, BOOL, NSTimeInterval, BOOL))objc_msgSend;
+        rotateIMP(self, rotateSelector, orientation, NO, MAX(0.0, duration), NO);
+    }
+
+    [self setNeedsLayout];
+    [self.rootViewController.view setNeedsLayout];
+    [self.rootViewController.view layoutIfNeeded];
+    [self.hyperVC handleOrientationChange];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.0, duration) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || generation != strongSelf.orientationGeneration) return;
+        [strongSelf ensureBoundToMainScene];
+        [strongSelf setNeedsLayout];
+        [strongSelf.rootViewController.view setNeedsLayout];
+        [strongSelf.rootViewController.view layoutIfNeeded];
+        [strongSelf.hyperVC handleOrientationChange];
+    });
+    return YES;
+}
+
 - (void)showWithApp:(id)app isLeft:(BOOL)isLeft {
     CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
     CGPoint defaultPt = CGPointMake(isLeft ? 67.0 : (screenW - 67.0), 140.0);
     [self showWithApp:app atPoint:defaultPt isLeft:isLeft];
 }
 
-/**
- * 绑定前台激活的 UIWindowScene 并在指定手指松手位置弹出小窗
- */
 - (void)showWithApp:(id)app atPoint:(CGPoint)point isLeft:(BOOL)isLeft {
     HFLog(@"showWithApp: %@ atPoint:(%.1f, %.1f) isLeft:%d",
           [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : app,
           point.x, point.y, isLeft);
 
-    // 绑定到当前处于 ForegroundActive 状态的 UIWindowScene（iOS 15+ 必须绑定 scene 才能正常显示窗口）
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]] && scene.activationState == UISceneActivationStateForegroundActive) {
-            self.windowScene = (UIWindowScene *)scene;
-            break;
-        }
-    }
+    [self ensureBoundToMainScene];
 
-    HyperFloatingViewController *vc = (HyperFloatingViewController *)self.rootViewController;
+    HyperFloatingViewController *vc = self.hyperVC;
     self.hidden = NO;
     self.alpha = 1.0;
 
-    // 以手指松手位置为中心定位小窗，并约束在安全屏幕范围内（避免位置随机偏移或越界）
     CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
     CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
-    CGRect mini = vc.miniFrame;
-    CGFloat targetX = point.x - mini.size.width * 0.5;
-    CGFloat targetY = point.y - mini.size.height * 0.35;
-    mini.origin.x = MAX(12.0, MIN(targetX, screenW - mini.size.width - 12.0));
-    mini.origin.y = MAX(54.0, MIN(targetY, screenH - mini.size.height - 45.0));
+    CGFloat aspect = (screenW > 0.0) ? (screenH / screenW) : 2.16;
+    CGFloat miniW = g_miniWindowWidth;
+    CGFloat miniH = MIN(miniW * aspect, screenH - 90.0);
+
+    CGFloat targetX = point.x - miniW * 0.5;
+    CGFloat targetY = point.y - miniH * 0.35;
+    CGRect mini = CGRectMake(
+        MAX(12.0, MIN(targetX, screenW - miniW - 12.0)),
+        MAX(54.0, MIN(targetY, screenH - miniH - 45.0)),
+        miniW,
+        miniH
+    );
     vc.miniFrame = mini;
 
-    g_floatingShowTimestamp = CACurrentMediaTime();
+    NSString *bid = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
+    if (bid.length > 0) {
+        g_floatingShowTimestamps[bid] = @(CACurrentMediaTime());
+    }
 
-    // 从手指松手点弹出，视觉上更贴合松手出现的手感
     vc.windowWrapperView.transform = CGAffineTransformIdentity;
     vc.windowWrapperView.frame = CGRectMake(point.x - 16.0, point.y - 16.0, 32.0, 32.0);
     vc.windowWrapperView.alpha = 0.0;
 
     [vc hostApplication:app];
-    // 仅从底部上滑进入迷你小窗时标记：首次点击放大使用固定 0.70 屏宽比例（小米截图实测比例）
     vc.useFixedExpandScaleFromBottomGesture = YES;
     [vc switchToState:HyperFloatingStateMini animated:YES];
-    // 底部上滑进入迷你小窗时同步亮起半透明 PP 壳白边，延长显示 4 秒后渐隐
     [vc showShellOutlineForAutoHide];
 }
 
-/**
- * 拉起一个真实可交互的空白测试小窗（用于在设置页实时调节并测试 1:1 触控红框热区）
- */
 - (void)showBlankTestWindow {
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]] && scene.activationState == UISceneActivationStateForegroundActive) {
-            self.windowScene = (UIWindowScene *)scene;
-            break;
-        }
-    }
+    [self ensureBoundToMainScene];
 
-    HyperFloatingViewController *vc = (HyperFloatingViewController *)self.rootViewController;
+    HyperFloatingViewController *vc = self.hyperVC;
     self.hidden = NO;
     self.alpha = 1.0;
 

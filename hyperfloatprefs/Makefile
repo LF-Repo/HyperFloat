@@ -5,10 +5,10 @@ include $(THEOS)/makefiles/common.mk
 
 BUNDLE_NAME = HyperFloatPrefs
 
-HyperFloatPrefs_FILES = HFRootListController.m
-HyperFloatPrefs_FRAMEWORKS = UIKit Foundation
+HyperFloatPrefs_FILES = HFRootListController.mm HFSettingsController.mm HFPreferences.mm
+HyperFloatPrefs_FRAMEWORKS = UIKit Foundation CoreFoundation
 HyperFloatPrefs_PRIVATE_FRAMEWORKS = Preferences
-HyperFloatPrefs_CFLAGS = -fobjc-arc -F$(PREFERENCES_FRAMEWORK_DIR)
+HyperFloatPrefs_CFLAGS = -fobjc-arc -I.. -F$(PREFERENCES_FRAMEWORK_DIR)
 HyperFloatPrefs_LDFLAGS = -F$(PREFERENCES_FRAMEWORK_DIR)
 ifeq ($(THEOS_PACKAGE_SCHEME),roothide)
 HyperFloatPrefs_LDFLAGS += -lroothide

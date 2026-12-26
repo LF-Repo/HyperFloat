@@ -1,0 +1,309 @@
+#import "HyperWindowManager.h"
+#import "HyperFloatingWindow.h"
+#import "HyperFloatingViewController.h"
+#import "HyperFloatCommon.h"
+#import "POCameraGrantState.h"
+
+@implementation HyperWindowManager {
+    NSMutableArray<HyperFloatingWindow *> *_windows;
+    BOOL _didPrewarmBlur;
+    UIInterfaceOrientation _currentOrientation;
+}
+
++ (instancetype)sharedManager {
+    static HyperWindowManager *manager = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        manager = [[HyperWindowManager alloc] init];
+    });
+    return manager;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _windows = [NSMutableArray array];
+        _currentOrientation = UIInterfaceOrientationPortrait;
+        if (!g_hostedBundleIDs) g_hostedBundleIDs = [NSMutableSet set];
+        if (!g_hostedPids) g_hostedPids = [NSMutableDictionary dictionary];
+        if (!g_wakeAssertions) g_wakeAssertions = [NSMutableDictionary dictionary];
+        if (!g_floatingShowTimestamps) g_floatingShowTimestamps = [NSMutableDictionary dictionary];
+    }
+    return self;
+}
+
+- (NSArray<HyperFloatingWindow *> *)windows {
+    return [_windows copy];
+}
+
+- (BOOL)hasVisibleWindows {
+    for (HyperFloatingWindow *w in _windows) {
+        if (!w.isHidden && w.hyperVC.currentState != HyperFloatingStateHidden) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)isHostingBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return NO;
+    return [self windowForBundleID:bundleID] != nil;
+}
+
+- (HyperFloatingWindow *)windowForBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return nil;
+    for (HyperFloatingWindow *w in _windows) {
+        if ([w.hyperVC.hostedBundleID isEqualToString:bundleID]) {
+            return w;
+        }
+    }
+    return nil;
+}
+
+- (void)_evictOldestIfNeeded {
+    NSInteger limit = g_singleWindowMode ? 1 : MAX(1, g_maxWindows);
+    while ((NSInteger)_windows.count >= limit) {
+        HyperFloatingWindow *oldest = _windows.firstObject;
+        if (!oldest) break;
+        [self removeWindow:oldest];
+    }
+}
+
+- (HyperFloatingWindow *)_createNewWindow {
+    [self _evictOldestIfNeeded];
+    HyperFloatingWindow *window = [[HyperFloatingWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    [_windows addObject:window];
+    [self _refreshWindowLevels];
+    return window;
+}
+
+- (void)_refreshWindowLevels {
+    CGFloat baseLevel = UIWindowLevelStatusBar + 500.0;
+    for (NSInteger i = 0; i < (NSInteger)_windows.count; i++) {
+        _windows[i].windowLevel = baseLevel + i * 0.01;
+    }
+}
+
+- (void)_syncActiveCameraGrant {
+    if (!g_cameraBackgroundEnabled) {
+        POSetCameraForegroundGrantBundleIdentifier(nil);
+        return;
+    }
+    NSString *topBid = nil;
+    for (HyperFloatingWindow *w in [_windows reverseObjectEnumerator]) {
+        if (!w.isHidden && w.hyperVC.hostedBundleID.length > 0 && w.hyperVC.currentState != HyperFloatingStateHidden) {
+            topBid = w.hyperVC.hostedBundleID;
+            break;
+        }
+    }
+    POSetCameraForegroundGrantBundleIdentifier(topBid);
+}
+
+- (HyperFloatingWindow *)showWindowForApp:(id)app atPoint:(CGPoint)point isLeft:(BOOL)isLeft {
+    NSString *bid = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
+    if (!bid.length) return nil;
+
+    HyperFloatingWindow *existing = [self windowForBundleID:bid];
+    if (existing) {
+        [existing showWithApp:app atPoint:point isLeft:isLeft];
+        [self bringWindowToFront:existing];
+        if (_currentOrientation != UIInterfaceOrientationPortrait) {
+            [existing applyInterfaceOrientation:_currentOrientation duration:0.0 force:YES];
+        }
+        return existing;
+    }
+
+    HyperFloatingWindow *window = [self _createNewWindow];
+    [window showWithApp:app atPoint:point isLeft:isLeft];
+    [self bringWindowToFront:window];
+    if (_currentOrientation != UIInterfaceOrientationPortrait) {
+        [window applyInterfaceOrientation:_currentOrientation duration:0.0 force:YES];
+    }
+    return window;
+}
+
+- (HyperFloatingWindow *)showMiniWindowForApp:(id)app {
+    NSString *bid = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
+    if (!bid.length) return nil;
+
+    HyperFloatingWindow *existing = [self windowForBundleID:bid];
+    if (existing) {
+        [existing ensureBoundToMainScene];
+        existing.hidden = NO;
+        existing.alpha = 1.0;
+        [existing.hyperVC switchToState:HyperFloatingStateMini animated:YES];
+        [self bringWindowToFront:existing];
+        return existing;
+    }
+
+    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    CGPoint pt = CGPointMake(screenW - g_miniWindowWidth * 0.5 - 12.0, 140.0);
+    return [self showWindowForApp:app atPoint:pt isLeft:NO];
+}
+
+- (HyperFloatingWindow *)showMaxWindowForApp:(id)app {
+    NSString *bid = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
+    if (!bid.length) return nil;
+
+    HyperFloatingWindow *existing = [self windowForBundleID:bid];
+    if (existing) {
+        [existing ensureBoundToMainScene];
+        existing.hidden = NO;
+        existing.alpha = 1.0;
+        [existing.hyperVC switchToState:HyperFloatingStateExpanded animated:YES];
+        [self bringWindowToFront:existing];
+        return existing;
+    }
+
+    HyperFloatingWindow *window = [self _createNewWindow];
+    [window ensureBoundToMainScene];
+    window.hidden = NO;
+    window.alpha = 1.0;
+
+    g_floatingShowTimestamps[bid] = @(CACurrentMediaTime());
+
+    HyperFloatingViewController *vc = window.hyperVC;
+    [vc hostApplication:app];
+    if (_currentOrientation != UIInterfaceOrientationPortrait) {
+        [window applyInterfaceOrientation:_currentOrientation duration:0.0 force:YES];
+    }
+
+    // 直接以大窗形态打开，并采用与小窗一致的弹性放大动画（从小尺寸柔和弹开至完整大窗）
+    CGRect bounds = [UIScreen mainScreen].bounds;
+    CGFloat screenW = bounds.size.width;
+    CGFloat screenH = bounds.size.height;
+    CGFloat aspect = (screenW > 0.0) ? (screenH / screenW) : 2.16;
+    CGFloat expW = MIN(screenW * 0.70, screenH * 0.44);
+    CGFloat expH = MIN(expW * aspect, screenH - 90.0);
+    CGRect expFrame = CGRectMake((screenW - expW) * 0.5, MAX(45.0, (screenH - expH) * 0.5), expW, expH);
+    vc.expandedFrame = expFrame;
+
+    vc.windowWrapperView.transform = CGAffineTransformIdentity;
+    vc.windowWrapperView.frame = CGRectMake(CGRectGetMidX(expFrame) - 24.0, CGRectGetMidY(expFrame) - 24.0, 48.0, 48.0);
+    vc.windowWrapperView.alpha = 0.0;
+    [vc switchToState:HyperFloatingStateExpanded animated:YES];
+
+    [self bringWindowToFront:window];
+    return window;
+}
+
+- (HyperFloatingWindow *)showBlankTestWindow {
+    // 若已有空白测试窗则直接复用
+    for (HyperFloatingWindow *w in _windows) {
+        if (!w.hyperVC.hostedBundleID.length) {
+            [w showBlankTestWindow];
+            [self bringWindowToFront:w];
+            return w;
+        }
+    }
+    HyperFloatingWindow *window = [self _createNewWindow];
+    [window showBlankTestWindow];
+    [self bringWindowToFront:window];
+    return window;
+}
+
+- (void)removeWindow:(HyperFloatingWindow *)window {
+    if (!window) return;
+    if (![_windows containsObject:window]) {
+        window.hidden = YES;
+        return;
+    }
+    NSString *bid = window.hyperVC.hostedBundleID;
+    if (bid.length > 0) {
+        [g_floatingShowTimestamps removeObjectForKey:bid];
+    }
+    [window.hyperVC hostApplication:nil];
+    window.hidden = YES;
+    [window removeFromSuperview];
+    [_windows removeObject:window];
+    [self _refreshWindowLevels];
+    [self _syncActiveCameraGrant];
+}
+
+- (void)bringWindowToFront:(HyperFloatingWindow *)window {
+    if (!window || !_windows.count) return;
+    if (_windows.lastObject != window) {
+        [_windows removeObject:window];
+        [_windows addObject:window];
+        [self _refreshWindowLevels];
+    }
+    // 仅让最顶层的大窗持有键盘焦点断言，避免多窗互抢焦点
+    for (HyperFloatingWindow *w in _windows) {
+        BOOL isTopExpanded = (w == window && w.hyperVC.currentState == HyperFloatingStateExpanded && !w.isHidden);
+        [w.hyperVC setWindowFocusedForAssertions:isTopExpanded];
+    }
+    [self _syncActiveCameraGrant];
+}
+
+- (CGFloat)resolveDockedYForWindow:(HyperFloatingWindow *)targetWindow proposedCenterY:(CGFloat)proposedY {
+    CGFloat spacing = 58.0;
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    CGFloat minY = 54.0 + 26.0;
+    CGFloat maxY = screenH - 45.0 - 26.0;
+
+    NSMutableArray<NSNumber *> *occupiedY = [NSMutableArray array];
+    for (HyperFloatingWindow *w in _windows) {
+        if (w == targetWindow) continue;
+        HyperFloatingState st = w.hyperVC.currentState;
+        if (st == HyperFloatingStateDockedLeft || st == HyperFloatingStateDockedRight) {
+            [occupiedY addObject:@(w.hyperVC.windowWrapperView.center.y)];
+        }
+    }
+
+    CGFloat bestY = MAX(minY, MIN(proposedY, maxY));
+    for (int iter = 0; iter < 10; iter++) {
+        BOOL moved = NO;
+        for (NSNumber *ny in occupiedY) {
+            CGFloat oy = [ny doubleValue];
+            CGFloat diff = bestY - oy;
+            if (fabs(diff) < spacing) {
+                bestY = (diff >= 0.0) ? (oy + spacing) : (oy - spacing);
+                bestY = MAX(minY, MIN(bestY, maxY));
+                moved = YES;
+            }
+        }
+        if (!moved) break;
+    }
+    return bestY;
+}
+
+- (void)applyInterfaceOrientation:(UIInterfaceOrientation)orientation duration:(NSTimeInterval)duration force:(BOOL)force {
+    _currentOrientation = orientation;
+    for (HyperFloatingWindow *w in [_windows copy]) {
+        if (!w || w.isHidden) continue;
+        [w applyInterfaceOrientation:orientation duration:duration force:force];
+    }
+}
+
+- (void)hideAllForLockScreen {
+    for (HyperFloatingWindow *w in [_windows copy]) {
+        if (!w.isHidden && w.hyperVC.currentState != HyperFloatingStateHidden) {
+            [w.hyperVC hideForLockScreen];
+        }
+    }
+}
+
+- (void)restoreAllAfterUnlock {
+    for (HyperFloatingWindow *w in [_windows copy]) {
+        if (w.hyperVC.hiddenForLockScreen && w.hyperVC.currentState != HyperFloatingStateHidden) {
+            [w.hyperVC restoreAfterUnlock];
+        }
+    }
+    [self _syncActiveCameraGrant];
+}
+
+- (void)handleFrontDisplayDidChangeToBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return;
+    HyperFloatingWindow *win = [self windowForBundleID:bundleID];
+    if (!win || win.isHidden) return;
+
+    NSNumber *ts = g_floatingShowTimestamps[bundleID];
+    if (ts && (CACurrentMediaTime() - ts.doubleValue < 0.8)) {
+        return;
+    }
+
+    HFLog(@"Hosted app %@ manually opened fullscreen -> closing its floating window", bundleID);
+    [win.hyperVC dismissWithShrinkAnimation];
+}
+
+@end

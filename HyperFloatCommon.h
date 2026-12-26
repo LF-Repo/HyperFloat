@@ -5,15 +5,32 @@
 #import <QuartzCore/QuartzCore.h>
 #import <mach/mach.h>
 #include <roothide.h>
+#import "HFSettingsKeys.h"
 
 // ============================================================================
 // 偏好设置与可开关调试日志（默认关闭，不写文件）
 // 日志保存于越狱环境的 /var/mobile/Library/Logs/HyperFloat/hyperfloat.log
-// 可在系统设置 -> HyperFloat 中随时开关、复制目录、复制内容或清理
 // ============================================================================
+extern BOOL g_singleWindowMode;
+extern NSInteger g_maxWindows;
+extern BOOL g_switcherLongPressEnabled;
+extern BOOL g_iconMenuEnabled;
+
+extern CGFloat g_cornerRadius;
+extern CGFloat g_miniWindowWidth;
+extern BOOL g_blurBackgroundEnabled;
+extern BOOL g_keyboardInWindowEnabled;
+
+extern BOOL g_sideDockingEnabled;
+extern BOOL g_longPressMenuEnabled;
+extern BOOL g_gestureEnabled;
+
+extern BOOL g_cameraBackgroundEnabled;
+extern BOOL g_forceForegroundEnabled;
+extern BOOL g_customSceneEnabled;
+
 extern BOOL g_debugLogEnabled;
 extern BOOL g_showTouchZoneOverlay;
-extern BOOL g_keyboardInWindowEnabled;
 extern CGFloat g_topBarInnerHeight;
 extern CGFloat g_topBarOuterHeight;
 extern CGFloat g_cornerInnerSize;
@@ -23,7 +40,7 @@ extern CGFloat g_bottomBarOuterHeight;
 extern CGFloat g_bottomBarWidth;
 
 static NSString *const kHFPrefsReloadedNotification = @"HFPreferencesDidReloadNotification";
-static NSString *const kHFOpenTestWindowNotification = @"com.lf.hyperfloat/openTestWindow";
+static NSString *const kHFOpenTestWindowNotification = HF_OPEN_TEST_WIN_NOTIFICATION;
 
 static inline NSString *HFPreferencesPath(void) {
     return jbroot(@"/var/mobile/Library/Preferences/com.lf.hyperfloat.plist");
@@ -37,6 +54,19 @@ static inline NSString *HFLogFilePath(void) {
     return [HFLogDirectoryPath() stringByAppendingPathComponent:@"hyperfloat.log"];
 }
 
+static inline BOOL HFPrefBool(NSDictionary *prefs, NSString *key, BOOL defaultVal) {
+    id val = prefs[key];
+    if (!val || ![val respondsToSelector:@selector(boolValue)]) return defaultVal;
+    return [val boolValue];
+}
+
+static inline NSInteger HFPrefInt(NSDictionary *prefs, NSString *key, NSInteger defaultVal, NSInteger minVal, NSInteger maxVal) {
+    id val = prefs[key];
+    if (!val || ![val respondsToSelector:@selector(integerValue)]) return defaultVal;
+    NSInteger v = [val integerValue];
+    return MAX(minVal, MIN(v, maxVal));
+}
+
 static inline CGFloat HFPrefFloat(NSDictionary *prefs, NSString *key, CGFloat defaultVal, CGFloat minVal, CGFloat maxVal) {
     id val = prefs[key];
     if (!val || ![val respondsToSelector:@selector(doubleValue)]) return defaultVal;
@@ -46,16 +76,34 @@ static inline CGFloat HFPrefFloat(NSDictionary *prefs, NSString *key, CGFloat de
 
 static inline void HFReloadPreferences(void) {
     NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:HFPreferencesPath()];
-    g_debugLogEnabled         = [prefs[@"debugLogEnabled"] boolValue];
-    g_showTouchZoneOverlay    = [prefs[@"showTouchZoneOverlay"] boolValue];
-    g_keyboardInWindowEnabled = [prefs[@"keyboardInWindowEnabled"] boolValue];
-    g_topBarInnerHeight       = HFPrefFloat(prefs, @"topBarInnerHeight",    24.0,  0.0, 48.0);
-    g_topBarOuterHeight    = HFPrefFloat(prefs, @"topBarOuterHeight",    14.0,  0.0, 40.0);
-    g_cornerInnerSize      = HFPrefFloat(prefs, @"cornerInnerSize",      16.0,  0.0, 48.0);
-    g_cornerOuterSize      = HFPrefFloat(prefs, @"cornerOuterSize",      24.0,  0.0, 44.0);
-    g_bottomBarInnerHeight = HFPrefFloat(prefs, @"bottomBarInnerHeight", 20.0,  0.0, 48.0);
-    g_bottomBarOuterHeight = HFPrefFloat(prefs, @"bottomBarOuterHeight", 18.0,  0.0, 40.0);
-    g_bottomBarWidth       = HFPrefFloat(prefs, @"bottomBarWidth",       96.0, 56.0, 160.0);
+
+    g_singleWindowMode          = HFPrefBool(prefs,  HF_KEY_SINGLE_WINDOW_MODE,  NO);
+    g_maxWindows                = HFPrefInt(prefs,   HF_KEY_MAX_WINDOWS,         4,    1,    8);
+    g_switcherLongPressEnabled  = HFPrefBool(prefs,  HF_KEY_SWITCHER_LONGPRESS,  YES);
+    g_iconMenuEnabled           = HFPrefBool(prefs,  HF_KEY_ICON_MENU_ENABLED,   YES);
+
+    g_cornerRadius              = HFPrefFloat(prefs, HF_KEY_CORNER_RADIUS,       28.0, 0.0,  40.0);
+    g_miniWindowWidth           = HFPrefFloat(prefs, HF_KEY_MINI_WINDOW_WIDTH,   110.0, 60.0, 200.0);
+    g_blurBackgroundEnabled     = HFPrefBool(prefs,  HF_KEY_BLUR_BACKGROUND,     YES);
+    g_keyboardInWindowEnabled   = HFPrefBool(prefs,  HF_KEY_KEYBOARD_IN_WINDOW,  NO);
+
+    g_sideDockingEnabled        = HFPrefBool(prefs,  HF_KEY_SIDE_DOCKING,        YES);
+    g_longPressMenuEnabled      = HFPrefBool(prefs,  HF_KEY_LONG_PRESS_MENU,     YES);
+    g_gestureEnabled            = HFPrefBool(prefs,  HF_KEY_GESTURE_ENABLED,     YES);
+
+    g_cameraBackgroundEnabled   = HFPrefBool(prefs,  HF_KEY_CAMERA_BACKGROUND,   YES);
+    g_forceForegroundEnabled    = HFPrefBool(prefs,  HF_KEY_FORCE_FOREGROUND,    YES);
+    g_customSceneEnabled        = HFPrefBool(prefs,  HF_KEY_CUSTOM_SCENE,        YES);
+
+    g_debugLogEnabled           = HFPrefBool(prefs,  HF_KEY_DEBUG_LOG_ENABLED,   NO);
+    g_showTouchZoneOverlay      = HFPrefBool(prefs,  HF_KEY_SHOW_TOUCH_OVERLAY,  NO);
+    g_topBarInnerHeight         = HFPrefFloat(prefs, HF_KEY_TOP_BAR_INNER,       24.0, 0.0,  48.0);
+    g_topBarOuterHeight         = HFPrefFloat(prefs, HF_KEY_TOP_BAR_OUTER,       14.0, 0.0,  40.0);
+    g_cornerInnerSize           = HFPrefFloat(prefs, HF_KEY_CORNER_INNER,        16.0, 0.0,  48.0);
+    g_cornerOuterSize           = HFPrefFloat(prefs, HF_KEY_CORNER_OUTER,        24.0, 0.0,  44.0);
+    g_bottomBarInnerHeight      = HFPrefFloat(prefs, HF_KEY_BOTTOM_BAR_INNER,    20.0, 0.0,  48.0);
+    g_bottomBarOuterHeight      = HFPrefFloat(prefs, HF_KEY_BOTTOM_BAR_OUTER,    18.0, 0.0,  40.0);
+    g_bottomBarWidth            = HFPrefFloat(prefs, HF_KEY_BOTTOM_BAR_WIDTH,    96.0, 56.0, 160.0);
 }
 
 static inline void HFLogImpl(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
@@ -95,27 +143,48 @@ static inline void HFLogImpl(NSString *format, ...) {
 #define HFLog(fmt, ...) do { if (g_debugLogEnabled) { HFLogImpl((fmt), ##__VA_ARGS__); } } while (0)
 
 // ============================================================================
-// 悬浮窗状态机（与原版 HyperFloat 1.0.5 保持 1:1 一致）
+// 悬浮窗状态机
 // ============================================================================
 typedef NS_ENUM(NSInteger, HyperFloatingState) {
     HyperFloatingStateHidden      = 0, // 隐藏/关闭状态
-    HyperFloatingStateMini        = 1, // 小窗预览态（110pt 宽，点击放大，拖动移动/贴边）
+    HyperFloatingStateMini        = 1, // 小窗预览态（默认 110pt 宽，点击放大，拖动移动/贴边）
     HyperFloatingStateDockedLeft  = 2, // 左侧贴边图标态
     HyperFloatingStateDockedRight = 3, // 右侧贴边图标态
-    HyperFloatingStateExpanded    = 4, // 大窗交互态（屏幕宽度 82%，可正常操作 App 与输入法）
+    HyperFloatingStateExpanded    = 4, // 大窗交互态（可正常操作 App 与输入法）
 };
 
 // ============================================================================
-// 全局共享状态（在 SpringBoard Hook 与 ViewController 之间同步当前托管的 App）
+// 全局多窗共享状态（SpringBoard Hooks 与多窗口管理器之间同步所有托管 App）
 // ============================================================================
-extern NSString *g_hostedBundleID;   // 当前小窗托管的 App BundleID（nil 表示无小窗）
-extern pid_t g_hostedPid;            // 当前小窗托管的 App PID
-extern id g_wakeAssertion;           // RunningBoard 保活断言（RBSAssertion）
-extern CFTimeInterval g_floatingShowTimestamp; // 小窗最近一次拉起的时间戳（用于屏蔽初始 0.8s 过渡期）
+extern NSMutableSet<NSString *> *g_hostedBundleIDs;
+extern NSMutableDictionary<NSString *, NSNumber *> *g_hostedPids;
+extern NSMutableDictionary<NSString *, id> *g_wakeAssertions;
+extern NSMutableDictionary<NSString *, NSNumber *> *g_floatingShowTimestamps;
+
+static inline BOOL HFIsBundleIDHosted(NSString *bundleID) {
+    if (!g_forceForegroundEnabled || !bundleID.length || !g_hostedBundleIDs.count) return NO;
+    return [g_hostedBundleIDs containsObject:bundleID];
+}
+
+static inline BOOL HFIsSceneIdentifierHosted(NSString *identifier) {
+    if (!g_forceForegroundEnabled || !identifier.length || !g_hostedBundleIDs.count) return NO;
+    for (NSString *bid in [g_hostedBundleIDs copy]) {
+        if ([identifier containsString:bid]) return YES;
+    }
+    return NO;
+}
+
+static inline BOOL HFIsPidHosted(pid_t pid) {
+    if (!g_forceForegroundEnabled || pid <= 0 || !g_hostedPids.count) return NO;
+    NSNumber *target = @(pid);
+    for (NSNumber *p in [g_hostedPids.allValues copy]) {
+        if ([p isEqualToNumber:target]) return YES;
+    }
+    return NO;
+}
 
 // ============================================================================
 // 私有 API 声明（SpringBoard / FrontBoard / RunningBoard / UIKit）
-// 仅用于编译期类型检查，运行时均通过 NSClassFromString / respondsToSelector: 安全调用
 // ============================================================================
 
 @interface UIImage (HyperFloatPrivate)
@@ -151,6 +220,17 @@ extern CFTimeInterval g_floatingShowTimestamp; // 小窗最近一次拉起的时
 
 @interface UIWindow (HyperFloatPrivate)
 - (void)_hypercc_tryAttachToHyperScene;
+@end
+
+@interface FBSOrientationUpdate : NSObject
+@property (nonatomic, readonly) NSInteger orientation;
+@property (nonatomic, readonly) double duration;
+@end
+
+@interface FBSOrientationObserver : NSObject
+- (NSInteger)activeInterfaceOrientation;
+- (void)setHandler:(void (^)(FBSOrientationUpdate *update))handler;
+- (void)invalidate;
 @end
 
 @interface UIMutableApplicationSceneSettings : NSObject
@@ -240,6 +320,11 @@ extern CFTimeInterval g_floatingShowTimestamp; // 小窗最近一次拉起的时
 @end
 
 @interface SBHomeGesturePanGestureRecognizer : UIPanGestureRecognizer
+@end
+
+@interface SBIconView : UIView
+- (NSString *)applicationBundleIdentifier;
+- (NSString *)applicationBundleIdentifierForShortcuts;
 @end
 
 @interface SBApplication : NSObject

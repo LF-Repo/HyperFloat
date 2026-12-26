@@ -14,15 +14,29 @@ TARGET_CODESIGN_FLAGS = -S
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = HyperFloat
+TWEAK_NAME = HyperFloat HyperFloatCamera
 
-HyperFloat_FILES = Tweak.xm HyperFloatingWindow.m HyperFloatingViewController.m
+HyperFloat_FILES = \
+	Tweak.xm \
+	HyperFloatingWindow.m \
+	HyperFloatingViewController.m \
+	HyperWindowManager.m \
+	HyperFloatSpringBoardFeatures.m
 HyperFloat_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-undeclared-selector
 ifeq ($(THEOS_PACKAGE_SCHEME),roothide)
 HyperFloat_LDFLAGS = -lroothide
 endif
-HyperFloat_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
+HyperFloat_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore IOKit
 HyperFloat_INSTALL_PATH = /Library/MobileSubstrate/DynamicLibraries
+
+HyperFloatCamera_FILES = POCameraCompatibility.m
+HyperFloatCamera_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-undeclared-selector
+HyperFloatCamera_FRAMEWORKS = Foundation
+HyperFloatCamera_LDFLAGS = -lsubstrate
+ifeq ($(THEOS_PACKAGE_SCHEME),roothide)
+HyperFloatCamera_LDFLAGS += -lroothide
+endif
+HyperFloatCamera_INSTALL_PATH = /Library/MobileSubstrate/DynamicLibraries
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 SUBPROJECTS += hyperfloatprefs
