@@ -275,23 +275,20 @@ static NSString *HFTitleForSettings(void) { return @"HyperFloat"; }
     return s < (NSInteger)self.headers.count && self.headers[s].length ? 46 : 24;
 }
 - (CGFloat)tableView:(UITableView *)tv heightForFooterInSection:(NSInteger)s {
+    (void)tv;
     NSString *text = s < (NSInteger)self.footers.count ? self.footers[s] : @"";
-    if (!text.length) return CGFLOAT_MIN;
-    CGFloat w = CGRectGetWidth(tv.bounds) - 64;
-    CGRect r = [text boundingRectWithSize:CGSizeMake(w, CGFLOAT_MAX)
-        options:NSStringDrawingUsesLineFragmentOrigin
-        attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:12]} context:nil];
-    return MAX(23, ceil(r.size.height) + 10);
+    return text.length ? UITableViewAutomaticDimension : CGFLOAT_MIN;
 }
 - (UIView *)labelView:(NSString *)text table:(UITableView *)tv height:(CGFloat)height header:(BOOL)header {
     UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, CGRectGetWidth(tv.bounds), height)];
-    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(32, header ? height - 8 - 16 : 5,
-        CGRectGetWidth(tv.bounds) - 64, header ? 16 : MAX(0, height - 5))];
-    l.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(32, header ? height - 8 - 16 : 6,
+        CGRectGetWidth(tv.bounds) - 64, header ? 16 : MAX(0, height - 10))];
+    l.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     l.text = text;
     l.font = [UIFont systemFontOfSize:12];
     l.textColor = UIColor.secondaryLabelColor;
     l.numberOfLines = 0;
+    l.lineBreakMode = header ? NSLineBreakByTruncatingTail : NSLineBreakByCharWrapping;
     [v addSubview:l];
     return v;
 }
@@ -300,8 +297,25 @@ static NSString *HFTitleForSettings(void) { return @"HyperFloat"; }
     return [self labelView:text table:tv height:[self tableView:tv heightForHeaderInSection:s] header:YES];
 }
 - (UIView *)tableView:(UITableView *)tv viewForFooterInSection:(NSInteger)s {
+    (void)tv;
     NSString *text = s < (NSInteger)self.footers.count ? self.footers[s] : @"";
-    return text.length ? [self labelView:text table:tv height:[self tableView:tv heightForFooterInSection:s] header:NO] : nil;
+    if (!text.length) return nil;
+    UITableViewHeaderFooterView *v = [[UITableViewHeaderFooterView alloc] initWithReuseIdentifier:nil];
+    UILabel *l = [UILabel new];
+    l.translatesAutoresizingMaskIntoConstraints = NO;
+    l.text = text;
+    l.font = [UIFont systemFontOfSize:12];
+    l.textColor = UIColor.secondaryLabelColor;
+    l.numberOfLines = 0;
+    l.lineBreakMode = NSLineBreakByCharWrapping;
+    [v.contentView addSubview:l];
+    [NSLayoutConstraint activateConstraints:@[
+        [l.leadingAnchor constraintEqualToAnchor:v.contentView.leadingAnchor constant:16],
+        [l.trailingAnchor constraintEqualToAnchor:v.contentView.trailingAnchor constant:-16],
+        [l.topAnchor constraintEqualToAnchor:v.contentView.topAnchor constant:6],
+        [l.bottomAnchor constraintEqualToAnchor:v.contentView.bottomAnchor constant:-8],
+    ]];
+    return v;
 }
 @end
 
@@ -314,7 +328,7 @@ static UITableView *HFCreateTable(UIViewController *vc, HFSettingsTableCoordinat
     tv.separatorStyle = UITableViewCellSeparatorStyleNone;
     tv.estimatedRowHeight = 0;
     tv.estimatedSectionHeaderHeight = 0;
-    tv.estimatedSectionFooterHeight = 0;
+    tv.estimatedSectionFooterHeight = 32;
     tv.delegate = coord;
     tv.dataSource = coord;
     coord.controller = vc;
@@ -869,7 +883,7 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
 
     // ── 窗口行为 ──
     NSMutableDictionary *rowSingle = [HFRow(@"singleMode", @"单小窗兼容模式",
-        @"仅保留单个浮窗实例，还原 Pre22 单窗稳定体验", @"rectangle", 50, NO, NO) mutableCopy];
+        @"仅保留单浮窗，还原1.0.5单窗稳定体验", @"rectangle", 50, NO, NO) mutableCopy];
     rowSingle[@"hfToggle"] = @([p[HF_KEY_SINGLE_WINDOW_MODE] boolValue]);
     rowSingle[@"hfPrefKey"] = HF_KEY_SINGLE_WINDOW_MODE;
 
