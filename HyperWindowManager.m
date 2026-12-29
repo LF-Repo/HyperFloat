@@ -173,8 +173,8 @@
     CGFloat screenW = bounds.size.width;
     CGFloat screenH = bounds.size.height;
     BOOL isViewportLandscape = (screenW > screenH);
-    CGFloat topSafe = isViewportLandscape ? 16.0 : 45.0;
-    CGFloat bottomSafe = isViewportLandscape ? 16.0 : 45.0;
+    CGFloat topSafe = isViewportLandscape ? 12.0 : 54.0;
+    CGFloat bottomSafe = isViewportLandscape ? 12.0 : 45.0;
     CGRect logical = [vc hyperLogicalScreenBounds];
     CGFloat portraitAspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
 
@@ -254,8 +254,8 @@
     CGFloat screenH = (targetWindow.bounds.size.height > 0.0) ? targetWindow.bounds.size.height : [UIScreen mainScreen].bounds.size.height;
     CGFloat screenW = (targetWindow.bounds.size.width > 0.0) ? targetWindow.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
     BOOL isLandscape = (screenW > screenH);
-    CGFloat minY = (isLandscape ? 16.0 : 54.0) + 26.0;
-    CGFloat maxY = screenH - (isLandscape ? 16.0 : 45.0) - 26.0;
+    CGFloat minY = (isLandscape ? 12.0 : 54.0) + 26.0;
+    CGFloat maxY = screenH - (isLandscape ? 12.0 : 45.0) - 26.0;
 
     NSMutableArray<NSNumber *> *occupiedY = [NSMutableArray array];
     for (HyperFloatingWindow *w in _windows) {

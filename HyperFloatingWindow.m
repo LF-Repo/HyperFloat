@@ -247,8 +247,8 @@ static CGFloat HFRotationAngleForOrientation(UIInterfaceOrientation orientation)
     CGFloat screenW = vpBounds.size.width;
     CGFloat screenH = vpBounds.size.height;
     BOOL isViewportLandscape = (screenW > screenH);
-    CGFloat topSafe = isViewportLandscape ? 16.0 : 54.0;
-    CGFloat bottomSafe = isViewportLandscape ? 16.0 : 45.0;
+    CGFloat topSafe = isViewportLandscape ? 12.0 : 54.0;
+    CGFloat bottomSafe = isViewportLandscape ? 12.0 : 45.0;
 
     CGRect logical = [vc hyperLogicalScreenBounds];
     CGFloat portraitAspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
