@@ -267,8 +267,18 @@ static CGFloat HFRotationAngleForOrientation(UIInterfaceOrientation orientation)
     BOOL isAppLandscape = [vc isHostedSceneLandscape];
     CGFloat miniW, miniH;
     if (isAppLandscape) {
-        miniW = MIN(screenW - 24.0, MAX(g_miniWindowWidth * 1.45, 160.0));
-        miniH = MIN(miniW / portraitAspect, screenH - topSafe - bottomSafe);
+        CGFloat maxAvailW = screenW - 24.0;
+        CGFloat maxAvailH = screenH - topSafe - bottomSafe;
+        miniH = g_miniWindowWidth;
+        miniW = miniH * portraitAspect;
+        if (miniW > maxAvailW) {
+            miniW = maxAvailW;
+            miniH = miniW / portraitAspect;
+        }
+        if (miniH > maxAvailH) {
+            miniH = maxAvailH;
+            miniW = miniH * portraitAspect;
+        }
     } else {
         miniW = g_miniWindowWidth;
         miniH = MIN(miniW * portraitAspect, screenH - topSafe - bottomSafe);

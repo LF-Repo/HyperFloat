@@ -197,8 +197,18 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         BOOL isAppLandscape = [self isHostedSceneLandscape];
         CGFloat miniW, miniH;
         if (isAppLandscape) {
-            miniW = MIN(physical.size.width - safe.left - safe.right, MAX(g_miniWindowWidth * 1.45, 160.0));
-            miniH = MIN(miniW / portraitAspect, physical.size.height - safe.top - safe.bottom);
+            CGFloat maxAvailW = physical.size.width - safe.left - safe.right;
+            CGFloat maxAvailH = physical.size.height - safe.top - safe.bottom;
+            miniH = g_miniWindowWidth;
+            miniW = miniH * portraitAspect;
+            if (miniW > maxAvailW) {
+                miniW = maxAvailW;
+                miniH = miniW / portraitAspect;
+            }
+            if (miniH > maxAvailH) {
+                miniH = maxAvailH;
+                miniW = miniH * portraitAspect;
+            }
         } else {
             miniW = g_miniWindowWidth;
             miniH = MIN(miniW * portraitAspect, physical.size.height - safe.top - safe.bottom);
@@ -326,8 +336,18 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     // 同步更新迷你窗与大窗尺寸为目标方向比例
     CGFloat miniW, miniH;
     if (toLandscape) {
-        miniW = MIN(screenW - 24.0, MAX(g_miniWindowWidth * 1.45, 160.0));
-        miniH = MIN(miniW / portraitAspect, screenH - topSafe - bottomSafe);
+        CGFloat maxAvailW = screenW - 24.0;
+        CGFloat maxAvailH = screenH - topSafe - bottomSafe;
+        miniH = g_miniWindowWidth;
+        miniW = miniH * portraitAspect;
+        if (miniW > maxAvailW) {
+            miniW = maxAvailW;
+            miniH = miniW / portraitAspect;
+        }
+        if (miniH > maxAvailH) {
+            miniH = maxAvailH;
+            miniW = miniH * portraitAspect;
+        }
     } else {
         miniW = g_miniWindowWidth;
         miniH = MIN(miniW * portraitAspect, screenH - topSafe - bottomSafe);
@@ -412,8 +432,18 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     CGFloat miniW, miniH;
     if (isAppLandscape) {
-        miniW = MIN(screenW - leftSafe - rightSafe, MAX(g_miniWindowWidth * 1.45, 160.0));
-        miniH = MIN(miniW / portraitAspect, screenH - topSafe - bottomSafe);
+        CGFloat maxAvailW = screenW - leftSafe - rightSafe;
+        CGFloat maxAvailH = screenH - topSafe - bottomSafe;
+        miniH = g_miniWindowWidth;
+        miniW = miniH * portraitAspect;
+        if (miniW > maxAvailW) {
+            miniW = maxAvailW;
+            miniH = miniW / portraitAspect;
+        }
+        if (miniH > maxAvailH) {
+            miniH = maxAvailH;
+            miniW = miniH * portraitAspect;
+        }
     } else {
         miniW = g_miniWindowWidth;
         miniH = MIN(miniW * portraitAspect, screenH - topSafe - bottomSafe);
