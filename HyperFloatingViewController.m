@@ -2503,6 +2503,23 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     });
 }
 
+- (void)refreshHostedSceneIfVisible {
+    if (self.hiddenForLockScreen || _currentState == HyperFloatingStateHidden) return;
+    HyperFloatingWindow *win = (HyperFloatingWindow *)self.view.window;
+    if (!win || win.isHidden) return;
+    [win ensureBoundToMainScene];
+    [self _refreshHostedSceneAfterUnlock];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.hiddenForLockScreen || strongSelf.currentState == HyperFloatingStateHidden) return;
+        HyperFloatingWindow *w = (HyperFloatingWindow *)strongSelf.view.window;
+        if (!w || w.isHidden) return;
+        [strongSelf _refreshHostedSceneAfterUnlock];
+    });
+}
+
 - (void)_autoHideShellOutline {
     [UIView animateWithDuration:0.42
                           delay:0.0

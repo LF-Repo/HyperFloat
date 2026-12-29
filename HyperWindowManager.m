@@ -319,6 +319,14 @@
     [self _syncActiveCameraGrant];
 }
 
+- (void)refreshVisibleScenesAfterCoverSheetDismiss {
+    for (HyperFloatingWindow *w in [_windows copy]) {
+        if (!w.isHidden && !w.hyperVC.hiddenForLockScreen && w.hyperVC.currentState != HyperFloatingStateHidden) {
+            [w.hyperVC refreshHostedSceneIfVisible];
+        }
+    }
+}
+
 - (void)handleFrontDisplayDidChangeToBundleID:(NSString *)bundleID {
     if (!bundleID.length) return;
     HyperFloatingWindow *win = [self windowForBundleID:bundleID];

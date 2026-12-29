@@ -417,6 +417,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
             return;
         }
         [[HyperWindowManager sharedManager] restoreAllAfterUnlock];
+        [[HyperWindowManager sharedManager] refreshVisibleScenesAfterCoverSheetDismiss];
     };
     if ([NSThread isMainThread]) {
         run();

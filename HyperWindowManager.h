@@ -24,6 +24,7 @@
 - (void)handleHostedScene:(id)scene didChangeOrientation:(UIInterfaceOrientation)orientation;
 - (void)hideAllForLockScreen;
 - (void)restoreAllAfterUnlock;
+- (void)refreshVisibleScenesAfterCoverSheetDismiss;
 - (void)handleFrontDisplayDidChangeToBundleID:(NSString *)bundleID;
 
 @end

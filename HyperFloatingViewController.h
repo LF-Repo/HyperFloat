@@ -88,5 +88,6 @@
 - (void)dismissWithShrinkAnimation;
 - (void)hideForLockScreen;
 - (void)restoreAfterUnlock;
+- (void)refreshHostedSceneIfVisible;
 
 @end
