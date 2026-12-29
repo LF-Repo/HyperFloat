@@ -1014,7 +1014,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _pillMiniBtn       = [self _makePillButtonWithSymbol:@"arrow.down"           action:@selector(_pillMiniTapped:)      label:@"小窗"];
     _pillDismissBtn    = [self _makePillButtonWithSymbol:@"chevron.up"           action:@selector(_pillDismissTapped:)   label:@"收起"];
     _pillCloseOnlyBtn  = [self _makePillButtonWithSymbol:@"xmark"                action:@selector(_pillCloseOnlyTapped:) label:@"关闭"];
-    _pillFullscreenBtn = [self _makePillButtonWithSymbol:@"arrow.uturn.left"     action:@selector(_pillCloseTapped:)     label:@"全屏"];
+    _pillFullscreenBtn = [self _makePillButtonWithSymbol:@"arrow.up.left.and.arrow.down.right" action:@selector(_pillCloseTapped:) label:@"全屏"];
 
     _pillStackView = [[UIStackView alloc] initWithArrangedSubviews:@[
         _pillDockBtn, _pillMiniBtn, _pillDismissBtn, _pillCloseOnlyBtn, _pillFullscreenBtn
@@ -2211,7 +2211,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             @"arrow.down": @"↓",
             @"chevron.up": @"⌃",
             @"xmark": @"✕",
-            @"arrow.uturn.left": @"↩",
+            @"arrow.up.left.and.arrow.down.right": @"⤢",
         };
         NSString *title = fallbackMap[symbolName] ?: @"●";
         [btn setTitle:title forState:UIControlStateNormal];

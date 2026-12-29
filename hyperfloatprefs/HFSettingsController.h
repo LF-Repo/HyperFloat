@@ -14,6 +14,7 @@
 @property (nonatomic) BOOL hfShowsDisclosure;
 @property (nonatomic) BOOL hfShowsCheckmark;
 @property (nonatomic) BOOL hfActionStyle;
+@property (nonatomic) BOOL hfHeaderCap;
 @property (nonatomic) UIRectCorner hfCorners;
 - (void)hf_setName:(NSString *)name subtitle:(NSString *)subtitle symbol:(NSString *)symbol;
 @end

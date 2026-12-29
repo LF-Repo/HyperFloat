@@ -138,7 +138,19 @@ static NSString *HFTitleForSettings(void) { return @"HyperFloat"; }
     CGFloat w = CGRectGetWidth(self.bounds), h = CGRectGetHeight(self.bounds);
     CGFloat lead = self.hfHasSymbol ? 52 : 16;
 
-    if (self.hfSlider) {
+    if (self.hfHeaderCap) {
+        CGFloat iconSize = 16.0;
+        CGFloat x = 16.0;
+        if (self.hfHasSymbol) {
+            self.hfSymbolView.frame = CGRectMake(x, (h - iconSize) / 2.0, iconSize, iconSize);
+            x = CGRectGetMaxX(self.hfSymbolView.frame) + 6.0;
+        }
+        CGFloat titleH = ceil(self.hfNameLabel.font.lineHeight);
+        self.hfNameLabel.frame = CGRectMake(x, (h - titleH) / 2.0, MAX(0, w - x - 16.0), titleH);
+        self.hfSubtitleLabel.hidden = YES;
+        self.hfValueLabel.hidden = YES;
+        self.hfDisclosureView.hidden = YES;
+    } else if (self.hfSlider) {
         CGFloat titleH = ceil(self.hfNameLabel.font.lineHeight);
         CGFloat valW = 64.0;
         self.hfNameLabel.frame = CGRectMake(lead, 10, MAX(0, w - lead - 16 - valW - 8), titleH);
@@ -158,14 +170,14 @@ static NSString *HFTitleForSettings(void) { return @"HyperFloat"; }
                 CGRectGetWidth(self.hfToggle.bounds), CGRectGetHeight(self.hfToggle.bounds));
             trail = 83;
         }
-        CGFloat textW = w - lead - trail - (valW > 0 ? valW + 12 : 0);
+        CGFloat textW = MAX(0, w - lead - trail - (valW > 0 ? valW + 12 : 0));
         CGFloat titleH = ceil(self.hfNameLabel.font.lineHeight);
         CGFloat subH = self.hfSubtitleLabel.text.length
-            ? ceil([self.hfSubtitleLabel sizeThatFits:CGSizeMake(w - lead - trail, CGFLOAT_MAX)].height) : 0;
+            ? ceil([self.hfSubtitleLabel sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height) : 0;
         CGFloat total = titleH + (subH > 0 ? 2 + subH : 0);
-        self.hfNameLabel.frame = CGRectMake(lead, (h - total) / 2, MAX(0, textW), titleH);
+        self.hfNameLabel.frame = CGRectMake(lead, (h - total) / 2, textW, titleH);
         self.hfSubtitleLabel.frame = CGRectMake(lead, CGRectGetMaxY(self.hfNameLabel.frame) + 2,
-            w - lead - trail, subH);
+            textW, subH);
         self.hfSymbolView.frame = CGRectMake(14, (h - 24) / 2, 24, 24);
         self.hfValueLabel.frame = CGRectMake(w - trail - valW, 0, valW, h);
         self.hfDisclosureView.hidden = !self.hfShowsDisclosure && !self.hfShowsCheckmark;
@@ -182,7 +194,7 @@ static NSString *HFTitleForSettings(void) { return @"HyperFloat"; }
         }
     }
 
-    CGFloat sepLead = self.hfHasSymbol ? 52 : 16;
+    CGFloat sepLead = self.hfHeaderCap ? 0 : (self.hfHasSymbol ? 52 : 16);
     self.hfSeparator.frame = CGRectMake(sepLead, h - 1.0 / UIScreen.mainScreen.scale,
         w - sepLead, 1.0 / UIScreen.mainScreen.scale);
     UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:self.bounds
@@ -227,7 +239,19 @@ static NSString *HFTitleForSettings(void) { return @"HyperFloat"; }
     if (ip.row == 0) cell.hfCorners |= UIRectCornerTopLeft | UIRectCornerTopRight;
     if (cell.hfSeparator.hidden) cell.hfCorners |= UIRectCornerBottomLeft | UIRectCornerBottomRight;
 
-    if (row[@"hfToggle"]) {
+    if ([row[@"headerCap"] boolValue]) {
+        cell.hfHeaderCap = YES;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+        cell.hfNameLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        cell.hfNameLabel.textColor = UIColor.secondaryLabelColor;
+        NSString *sym = row[@"symbol"];
+        if (sym.length) {
+            cell.hfSymbolView.image = [UIImage systemImageNamed:sym withConfiguration:
+                [UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold]];
+            cell.hfSymbolView.tintColor = UIColor.secondaryLabelColor;
+        }
+    } else if (row[@"hfToggle"]) {
         cell.hfToggle = [UISwitch new];
         cell.hfToggle.onTintColor = HFBlue();
         cell.hfToggle.on = [row[@"hfToggle"] boolValue];
@@ -342,6 +366,12 @@ static NSDictionary *HFRow(NSString *idf, NSString *title, NSString *subtitle,
     NSString *symbol, CGFloat h, BOOL action, BOOL disclosure) {
     return @{@"identifier": idf, @"title": title, @"subtitle": subtitle ?: @"",
         @"symbol": symbol ?: @"", @"height": @(h), @"action": @(action), @"disclosure": @(disclosure)};
+}
+
+static NSDictionary *HFHeaderCapRow(NSString *title, NSString *symbol) {
+    return @{@"identifier": @"", @"title": title ?: @"", @"subtitle": @"",
+        @"symbol": symbol ?: @"", @"height": @32, @"action": @NO, @"disclosure": @NO,
+        @"headerCap": @YES};
 }
 
 static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, CGFloat minV, CGFloat maxV) {
@@ -532,7 +562,7 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
         @"mini":       @{@"title": @"切换迷你小窗", @"symbol": @"arrow.down"},
         @"dismiss":    @{@"title": @"收起小药丸", @"symbol": @"chevron.up"},
         @"close":      @{@"title": @"关闭浮窗", @"symbol": @"xmark"},
-        @"fullscreen": @{@"title": @"切回全屏", @"symbol": @"arrow.uturn.left"},
+        @"fullscreen": @{@"title": @"切回全屏", @"symbol": @"arrow.up.left.and.arrow.down.right"},
     };
 }
 
@@ -694,87 +724,6 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
         [self saveCurrentTier];
         [tv reloadData];
     }
-}
-
-@end
-
-// ═══════════════════════════════════════════════════════════════
-// 子页面 4: 开发者（合并原「关于」中的两位作者）
-// ═══════════════════════════════════════════════════════════════
-
-@interface HFDevelopersController : UIViewController
-@property (nonatomic, strong) UITableView *table;
-@property (nonatomic, strong) HFSettingsTableCoordinator *coord;
-@end
-
-@implementation HFDevelopersController
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"开发者";
-    self.coord = [HFSettingsTableCoordinator new];
-    __weak HFDevelopersController *weak = self;
-    self.coord.selection = ^(NSString *idf) {
-        HFDevelopersController *o = weak;
-        if (!o) return;
-        if ([idf isEqualToString:@"devLF"]) {
-            [o openProfileURL:@"http://www.coolapk.com/u/23347323"];
-        } else if ([idf isEqualToString:@"devGD"]) {
-            [o openProfileURL:@"http://www.coolapk.com/u/3092723"];
-        }
-    };
-    self.table = HFCreateTable(self, self.coord);
-    [self reloadValues];
-}
-
-- (void)reloadValues {
-    NSDictionary *rowLF = HFRow(@"devLF", @"LF", @"初始插件开发",
-        @"person.circle", 54, NO, YES);
-    NSDictionary *rowGD = HFRow(@"devGD", @"GodDancing", @"二次开发",
-        @"person.circle", 54, NO, YES);
-
-    self.coord.sections = @[@[rowLF, rowGD]];
-    self.coord.headers = @[@"开发者"];
-    self.coord.footers = @[@"点击条目可打开对应开发者的酷安菌主页。"];
-    [self.table reloadData];
-}
-
-- (void)openProfileURL:(NSString *)urlString {
-    NSURL *url = [NSURL URLWithString:urlString];
-    if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
-}
-
-@end
-
-// ═══════════════════════════════════════════════════════════════
-// 子页面 5: 项目地址（与开发者页一致的页内跳转）
-// ═══════════════════════════════════════════════════════════════
-
-@interface HFProjectUrlController : UIViewController
-@property (nonatomic, strong) UITableView *table;
-@property (nonatomic, strong) HFSettingsTableCoordinator *coord;
-@end
-
-@implementation HFProjectUrlController
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"项目地址";
-    self.coord = [HFSettingsTableCoordinator new];
-    __weak HFProjectUrlController *weak = self;
-    self.coord.selection = ^(NSString *idf) {
-        if (![idf isEqualToString:@"repoUrl"]) return;
-        NSURL *url = [NSURL URLWithString:@"https://github.com/LF-Repo/HyperFloat"];
-        if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
-        (void)weak;
-    };
-    self.table = HFCreateTable(self, self.coord);
-
-    NSDictionary *rowUrl = HFRow(@"repoUrl", @"GitHub 仓库",
-        @"github.com/LF-Repo/HyperFloat", @"link", 54, NO, YES);
-    self.coord.sections = @[@[rowUrl]];
-    self.coord.headers = @[@"项目地址"];
-    self.coord.footers = @[@"点击条目在浏览器中打开项目主页。"];
 }
 
 @end
@@ -1005,19 +954,25 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     NSString *deviceName = [UIDevice currentDevice].name ?: @"iPhone";
     NSString *sysVer = [UIDevice currentDevice].systemVersion ?: @"";
     NSDictionary *rowVersion = HFRow(@"ver", @"HyperFloat 版本", HF_VERSION_STRING,
-        @"info.circle", 44, NO, NO);
-    NSMutableDictionary *rowDev = [HFRow(@"developers", @"开发者",
-        @"LF · GodDancing", @"person.2.circle", 44, NO, YES) mutableCopy];
-    rowDev[@"value"] = @"查看";
+        @"info.circle", 50, NO, NO);
+    NSMutableDictionary *rowRepo = [HFRow(@"projectUrl", @"项目地址",
+        @"github.com/LF-Repo/HyperFloat", @"link", 52, NO, YES) mutableCopy];
+    rowRepo[@"value"] = @"GitHub";
 
-    NSDictionary *rowRepo = HFRow(@"projectUrl", @"项目地址",
-        @"github.com/LF-Repo/HyperFloat", @"link", 44, NO, YES);
+    NSArray *about = @[rowVersion, rowRepo];
 
-    NSArray *about = @[rowVersion, rowDev, rowRepo];
+    // ── 开发者（矮行帽子 + 两位开发者，直接点击跳转） ──
+    NSDictionary *rowDevCap = HFHeaderCapRow(@"开发者", @"person.2.fill");
+    NSDictionary *rowLF = HFRow(@"devLF", @"LF", @"初始插件开发",
+        @"person.circle", 54, NO, YES);
+    NSDictionary *rowGD = HFRow(@"devGD", @"GodDancing", @"二次开发",
+        @"person.circle", 54, NO, YES);
+
+    NSArray *developersSec = @[rowDevCap, rowLF, rowGD];
 
     return @{
-        @"sections": @[windowSec, invokeSec, appearanceSec, customizeSec, compat, debugSec, about],
-        @"headers": @[@"窗口行为", @"唤起方式", @"外观显示", @"界面定制", @"兼容性", @"调试与日志", @"关于"],
+        @"sections": @[windowSec, invokeSec, appearanceSec, customizeSec, compat, debugSec, about, developersSec],
+        @"headers": @[@"窗口行为", @"唤起方式", @"外观显示", @"界面定制", @"兼容性", @"调试与日志", @"关于", @""],
         @"footers": @[
             @"多窗数量超出上限时自动关闭最早的；侧边吸附与自由小窗实时生效",
             @"选择你习惯的浮窗呼出入口，可多选开启",
@@ -1025,7 +980,8 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
             @"细调触控热区与顶部小药丸按钮，支持实时预览",
             @"相机后台兼容变更后建议注销或重启目标 App 生效",
             @"日志保存在越狱环境的 /var/mobile/Library/Logs/HyperFloat/ 目录",
-            [NSString stringWithFormat:@"HyperFloat v%@ · %@ iOS %@", HF_VERSION_STRING, deviceName, sysVer]
+            @"",
+            [NSString stringWithFormat:@"点击开发者可打开酷安主页 · HyperFloat v%@ · %@ iOS %@", HF_VERSION_STRING, deviceName, sysVer]
         ],
     };
 }
@@ -1041,7 +997,7 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     } else if ([key isEqualToString:@"groupSystem"]) {
         indexes = @[@4, @5];          // 兼容性 + 调试与日志
     } else if ([key isEqualToString:@"groupAbout"]) {
-        indexes = @[@6];              // 关于
+        indexes = @[@6, @7];          // 关于 + 开发者
     }
     if (!indexes) return all;
 
@@ -1141,12 +1097,15 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
             removed = [[NSFileManager defaultManager] removeItemAtPath:filePath error:nil];
         }
         [self _showAlertTitle:@"清理完成" message:removed ? @"已删除日志文件。" : @"当前没有需要清理的日志文件。"];
-    } else if ([idf isEqual:@"developers"]) {
-        HFDevelopersController *vc = [HFDevelopersController new];
-        [HFNavCtrl(self) pushViewController:vc animated:YES];
+    } else if ([idf isEqual:@"devLF"]) {
+        NSURL *url = [NSURL URLWithString:@"http://www.coolapk.com/u/23347323"];
+        if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    } else if ([idf isEqual:@"devGD"]) {
+        NSURL *url = [NSURL URLWithString:@"http://www.coolapk.com/u/3092723"];
+        if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
     } else if ([idf isEqual:@"projectUrl"]) {
-        HFProjectUrlController *vc = [HFProjectUrlController new];
-        [HFNavCtrl(self) pushViewController:vc animated:YES];
+        NSURL *url = [NSURL URLWithString:@"https://github.com/LF-Repo/HyperFloat"];
+        if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
     }
 }
 
