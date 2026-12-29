@@ -15,6 +15,20 @@ static BOOL HFValidOrientation(UIInterfaceOrientation orientation) {
            orientation == UIInterfaceOrientationLandscapeRight;
 }
 
+static CGFloat HFRotationAngleForOrientation(UIInterfaceOrientation orientation) {
+    switch (orientation) {
+        case UIInterfaceOrientationLandscapeRight:
+            return (CGFloat)M_PI_2;
+        case UIInterfaceOrientationLandscapeLeft:
+            return (CGFloat)(-M_PI_2);
+        case UIInterfaceOrientationPortraitUpsideDown:
+            return (CGFloat)M_PI;
+        case UIInterfaceOrientationPortrait:
+        default:
+            return 0.0;
+    }
+}
+
 @implementation HyperFloatingWindow
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -98,6 +112,38 @@ static BOOL HFValidOrientation(UIInterfaceOrientation orientation) {
     return nil;
 }
 
+- (CGSize)_portraitScreenSize {
+    CGRect rawBounds = CGRectZero;
+    if (@available(iOS 13.0, *)) {
+        if (self.windowScene) {
+            rawBounds = self.windowScene.coordinateSpace.bounds;
+        }
+    }
+    if (CGRectIsEmpty(rawBounds)) {
+        rawBounds = [UIScreen mainScreen].bounds;
+    }
+    CGFloat shortSide = MIN(CGRectGetWidth(rawBounds), CGRectGetHeight(rawBounds));
+    CGFloat longSide = MAX(CGRectGetWidth(rawBounds), CGRectGetHeight(rawBounds));
+    return CGSizeMake(shortSide, longSide);
+}
+
+- (void)_applyTransformAndBoundsForOrientation:(UIInterfaceOrientation)orientation {
+    CGSize portraitSize = [self _portraitScreenSize];
+    BOOL isLandscape = UIInterfaceOrientationIsLandscape(orientation);
+    CGRect targetBounds = isLandscape
+        ? CGRectMake(0.0, 0.0, portraitSize.height, portraitSize.width)
+        : CGRectMake(0.0, 0.0, portraitSize.width, portraitSize.height);
+    CGPoint targetCenter = CGPointMake(portraitSize.width * 0.5, portraitSize.height * 0.5);
+    CGAffineTransform targetTransform = CGAffineTransformMakeRotation(HFRotationAngleForOrientation(orientation));
+
+    self.center = targetCenter;
+    self.bounds = targetBounds;
+    self.transform = targetTransform;
+    if (self.rootViewController.isViewLoaded) {
+        self.rootViewController.view.frame = targetBounds;
+    }
+}
+
 - (void)ensureBoundToMainScene {
     if (@available(iOS 13.0, *)) {
         UIWindowScene *best = nil;
@@ -123,17 +169,15 @@ static BOOL HFValidOrientation(UIInterfaceOrientation orientation) {
         if (scene && self.windowScene != scene) {
             self.windowScene = scene;
         }
-        if (scene) {
-            CGRect bounds = scene.coordinateSpace.bounds;
-            if (!CGRectIsEmpty(bounds)) self.frame = bounds;
-        }
     }
+    [self _applyTransformAndBoundsForOrientation:self.hyperInterfaceOrientation];
 }
 
 - (BOOL)applyInterfaceOrientation:(UIInterfaceOrientation)orientation duration:(NSTimeInterval)duration force:(BOOL)force {
     if (!HFValidOrientation(orientation)) return NO;
     BOOL changed = (self.hyperInterfaceOrientation != orientation);
     if (!force && !changed) {
+        [self _applyTransformAndBoundsForOrientation:orientation];
         [self setNeedsLayout];
         [self.rootViewController.view setNeedsLayout];
         [self.rootViewController.view layoutIfNeeded];
@@ -143,30 +187,42 @@ static BOOL HFValidOrientation(UIInterfaceOrientation orientation) {
     self.hyperInterfaceOrientation = orientation;
     self.hyperVC.hyperInterfaceOrientation = orientation;
     NSUInteger generation = ++self.orientationGeneration;
-    SEL rotateSelector = NSSelectorFromString(@"_rotateWindowToOrientation:updateStatusBar:duration:skipCallbacks:");
 
-    [self ensureBoundToMainScene];
-    if ([self respondsToSelector:rotateSelector]) {
-        void (*rotateIMP)(id, SEL, UIInterfaceOrientation, BOOL, NSTimeInterval, BOOL) =
-            (void (*)(id, SEL, UIInterfaceOrientation, BOOL, NSTimeInterval, BOOL))objc_msgSend;
-        rotateIMP(self, rotateSelector, orientation, NO, MAX(0.0, duration), NO);
+    if (@available(iOS 13.0, *)) {
+        if (!self.windowScene) {
+            [self ensureBoundToMainScene];
+        }
     }
 
-    [self setNeedsLayout];
-    [self.rootViewController.view setNeedsLayout];
-    [self.rootViewController.view layoutIfNeeded];
-    [self.hyperVC handleOrientationChange];
+    // 使用纯透明的 transform + bounds 动画替代 UIKit 私有 _rotateWindowToOrientation:，
+    // 彻底避免系统为顶层旋转窗口自动叠加纯黑旋转遮罩边框，不破坏任何底层 App 的原生横竖屏动画。
+    void (^applyRotation)(void) = ^{
+        [self _applyTransformAndBoundsForOrientation:orientation];
+        [self setNeedsLayout];
+        [self.rootViewController.view setNeedsLayout];
+        [self.rootViewController.view layoutIfNeeded];
+        [self.hyperVC handleOrientationChange];
+    };
 
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.0, duration) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf || generation != strongSelf.orientationGeneration) return;
-        [strongSelf ensureBoundToMainScene];
-        [strongSelf setNeedsLayout];
-        [strongSelf.rootViewController.view setNeedsLayout];
-        [strongSelf.rootViewController.view layoutIfNeeded];
-        [strongSelf.hyperVC handleOrientationChange];
-    });
+    NSTimeInterval animDuration = MAX(0.0, duration);
+    if (animDuration > 0.01 && !self.isHidden) {
+        __weak typeof(self) weakSelf = self;
+        [UIView animateWithDuration:animDuration
+                              delay:0.0
+                            options:(UIViewAnimationOptionCurveEaseInOut |
+                                     UIViewAnimationOptionBeginFromCurrentState |
+                                     UIViewAnimationOptionAllowUserInteraction)
+                         animations:applyRotation
+                         completion:^(BOOL finished) {
+            (void)finished;
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf || generation != strongSelf.orientationGeneration) return;
+            [strongSelf _applyTransformAndBoundsForOrientation:orientation];
+            [strongSelf.hyperVC handleOrientationChange];
+        }];
+    } else {
+        [UIView performWithoutAnimation:applyRotation];
+    }
     return YES;
 }
 

@@ -65,6 +65,7 @@ static UIImpactFeedbackGenerator *g_cornerHaptic = nil;
 
 static FBSOrientationObserver *g_hfOrientationObserver = nil;
 UIInterfaceOrientation g_hfActiveOrientation = UIInterfaceOrientationPortrait;
+static NSUInteger g_hfEarlyOrientationGen = 0;
 
 // 将触摸点统一换算到当前视觉屏幕方向坐标系（解决横屏 App 内上滑挂起坐标错位问题）
 static CGPoint HFOrientedPointFromTouch(UITouch *touch, CGSize *outScreenSize) {
@@ -113,10 +114,18 @@ static BOOL HFIsConcreteOrientation(UIInterfaceOrientation orientation) {
 
 static void HFApplyOrientationToWindows(UIInterfaceOrientation orientation, NSTimeInterval duration, BOOL force) {
     if (!HFIsConcreteOrientation(orientation)) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    void (^applyBlock)(void) = ^{
+        if (!force && g_hfActiveOrientation == orientation) {
+            return;
+        }
         g_hfActiveOrientation = orientation;
         [[HyperWindowManager sharedManager] applyInterfaceOrientation:orientation duration:duration force:force];
-    });
+    };
+    if ([NSThread isMainThread]) {
+        applyBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), applyBlock);
+    }
 }
 
 static void HFStartOrientationObserver(void) {
@@ -147,7 +156,10 @@ static void HFStartOrientationObserver(void) {
         UIInterfaceOrientation orientation = (UIInterfaceOrientation)update.orientation;
         if (!HFIsConcreteOrientation(orientation)) return;
         NSTimeInterval duration = MAX(0.0, update.duration);
-        HFApplyOrientationToWindows(orientation, duration, NO);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            g_hfEarlyOrientationGen++;
+            HFApplyOrientationToWindows(orientation, duration, NO);
+        });
     }];
 }
 
@@ -604,10 +616,60 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 }
 
 // 监听托管 App 主动发起的横竖屏旋转请求（例如小窗内点视频播放器的全屏/横屏按钮）
+// 同时监听前台全屏 App（如抖音）提前通过 clientSettings.interfaceOrientation 发起的方向切换，
+// 避免其延迟更新 supportedInterfaceOrientations 导致小窗晚半拍旋转并触发二次动画。
 // 注意：必须在主线程异步延迟一个 runloop 再调用 updateSettingsWithBlock:，绝不可在 clientSettings 事务锁内同步重入！
 - (void)client:(id)client didUpdateClientSettings:(id)clientSettings withDiff:(id)diff transitionContext:(id)context {
     %orig(client, clientSettings, diff, context);
-    if (!HFIsSceneIdentifierHosted([self identifier]) || !clientSettings) return;
+    NSString *ident = [self identifier];
+    BOOL hosted = HFIsSceneIdentifierHosted(ident);
+    if (!hosted) {
+        if (!clientSettings || !ident.length || ![[HyperWindowManager sharedManager] hasVisibleWindows]) return;
+        UIInterfaceOrientation cOri = UIInterfaceOrientationUnknown;
+        UIInterfaceOrientation sOri = UIInterfaceOrientationUnknown;
+        @try {
+            if ([clientSettings respondsToSelector:@selector(interfaceOrientation)]) {
+                cOri = [clientSettings interfaceOrientation];
+            }
+            id curSettings = [self respondsToSelector:@selector(settings)] ? [self settings] : nil;
+            if (curSettings && [curSettings respondsToSelector:@selector(interfaceOrientation)]) {
+                sOri = [curSettings interfaceOrientation];
+            }
+        } @catch (__unused NSException *e) {
+            return;
+        }
+        if (!HFIsConcreteOrientation(cOri) || !HFIsConcreteOrientation(sOri)) return;
+        if (cOri == sOri || cOri == g_hfActiveOrientation) return;
+
+        UIApplication *sbApp = [UIApplication sharedApplication];
+        id frontApp = [sbApp respondsToSelector:@selector(_accessibilityFrontMostApplication)]
+            ? [sbApp _accessibilityFrontMostApplication] : nil;
+        NSString *frontBid = (frontApp && [frontApp respondsToSelector:@selector(bundleIdentifier)])
+            ? [frontApp bundleIdentifier] : nil;
+        if (!frontBid.length || [frontBid isEqualToString:@"com.apple.springboard"]) return;
+        if (![ident containsString:frontBid]) return;
+
+        HFLog(@"[EarlyRotate] frontApp=%@ cOri=%ld sOri=%ld -> sync floating windows early",
+              frontBid, (long)cOri, (long)sOri);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (cOri == g_hfActiveOrientation) return;
+            NSUInteger gen = ++g_hfEarlyOrientationGen;
+            HFApplyOrientationToWindows(cOri, 0.30, NO);
+
+            // 兜底校验：若 1.0s 后系统实际方向并未跟进（如 App 取消了旋转），纠正回系统真实方向
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (gen != g_hfEarlyOrientationGen || !g_hfOrientationObserver) return;
+                if (![g_hfOrientationObserver respondsToSelector:@selector(activeInterfaceOrientation)]) return;
+                UIInterfaceOrientation actual = (UIInterfaceOrientation)[g_hfOrientationObserver activeInterfaceOrientation];
+                if (HFIsConcreteOrientation(actual) && actual != g_hfActiveOrientation) {
+                    HFLog(@"[EarlyRotate] revert to actual activeInterfaceOrientation=%ld", (long)actual);
+                    HFApplyOrientationToWindows(actual, 0.25, NO);
+                }
+            });
+        });
+        return;
+    }
+    if (!clientSettings) return;
 
     UIInterfaceOrientation curSettingsOri = UIInterfaceOrientationPortrait;
     UIInterfaceOrientation clientOri = UIInterfaceOrientationUnknown;
