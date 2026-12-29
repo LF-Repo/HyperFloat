@@ -1,4 +1,6 @@
 #import <objc/runtime.h>
+#import <objc/message.h>
+#import <notify.h>
 #import "HyperFloatCommon.h"
 #import "HyperFloatingWindow.h"
 #import "HyperFloatingViewController.h"
@@ -347,9 +349,63 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
 
 %end
 
-// 1.6 锁屏自动隐藏全部浮窗；等 CoverSheet 锁屏界面彻底消失后再优雅恢复
+// 1.6 息屏/真正锁屏自动隐藏全部浮窗（亮屏已解锁下拉通知中心时保持正常显示）；
+//     等 CoverSheet 锁屏界面彻底消失后再优雅恢复
+static BOOL g_hfScreenBlanked = NO;
+
+static void HFHideAllForScreenOffOrLock(void) {
+    void (^hideBlock)(void) = ^{
+        [[HyperWindowManager sharedManager] hideAllForLockScreen];
+    };
+    if ([NSThread isMainThread]) {
+        hideBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), hideBlock);
+    }
+}
+
+static BOOL HFIsScreenOffOrDimmed(void) {
+    if (g_hfScreenBlanked) return YES;
+    Class blCls = NSClassFromString(@"SBBacklightController");
+    if (!blCls) return NO;
+    id bl = nil;
+    if ([blCls respondsToSelector:@selector(sharedInstanceIfExists)]) {
+        bl = ((id (*)(id, SEL))objc_msgSend)(blCls, @selector(sharedInstanceIfExists));
+    } else if ([blCls respondsToSelector:@selector(sharedInstance)]) {
+        bl = ((id (*)(id, SEL))objc_msgSend)(blCls, @selector(sharedInstance));
+    }
+    if (bl && [bl respondsToSelector:@selector(screenIsOn)]) {
+        BOOL on = ((BOOL (*)(id, SEL))objc_msgSend)(bl, @selector(screenIsOn));
+        if (!on) return YES;
+    }
+    return NO;
+}
+
+static BOOL HFIsDevicePasscodeLocked(id lockMgr) {
+    if (lockMgr && [lockMgr respondsToSelector:@selector(isPasscodeLocked)]) {
+        if (((BOOL (*)(id, SEL))objc_msgSend)(lockMgr, @selector(isPasscodeLocked))) {
+            return YES;
+        }
+    }
+    Class aggCls = NSClassFromString(@"SBLockStateAggregator");
+    if (aggCls && [aggCls respondsToSelector:@selector(sharedInstance)]) {
+        id agg = ((id (*)(id, SEL))objc_msgSend)(aggCls, @selector(sharedInstance));
+        if (agg && [agg respondsToSelector:@selector(lockState)]) {
+            // SBLockState: bit0=UILocked, bit1=PasscodeLocked, bit2=Blocked
+            unsigned long long state = ((unsigned long long (*)(id, SEL))objc_msgSend)(agg, @selector(lockState));
+            if ((state & ((1ULL << 1) | (1ULL << 2))) != 0) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
     void (^run)(void) = ^{
+        if (HFIsScreenOffOrDimmed()) {
+            return;
+        }
         Class lockMgrCls = NSClassFromString(@"SBLockScreenManager");
         id lockMgr = (lockMgrCls && [lockMgrCls respondsToSelector:@selector(sharedInstance)]) ? [lockMgrCls sharedInstance] : nil;
         if (lockMgr && [lockMgr respondsToSelector:@selector(isUILocked)] && [lockMgr isUILocked]) {
@@ -369,18 +425,31 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
     }
 }
 
+%hook SBBacklightController
+
+- (void)_startFadeOutAnimationIfNecessary {
+    %orig;
+    HFHideAllForScreenOffOrLock();
+}
+
+- (void)setBacklightFactor:(float)factor source:(long long)source animated:(BOOL)animated completion:(id)completion {
+    %orig;
+    if (factor <= 0.001f) {
+        HFHideAllForScreenOffOrLock();
+    }
+}
+
+%end
+
 %hook SBLockScreenManager
 
 - (void)_setUILocked:(BOOL)locked {
     %orig;
     if (locked) {
-        void (^hideBlock)(void) = ^{
-            [[HyperWindowManager sharedManager] hideAllForLockScreen];
-        };
-        if ([NSThread isMainThread]) {
-            hideBlock();
-        } else {
-            dispatch_async(dispatch_get_main_queue(), hideBlock);
+        // 下拉通知中心时屏幕亮着且处于已解锁态，也会回调 _setUILocked:YES；
+        // 仅在真正息屏或密码锁屏时才隐藏小窗，亮屏下拉通知中心保持正常显示
+        if (HFIsScreenOffOrDimmed() || HFIsDevicePasscodeLocked(self)) {
+            HFHideAllForScreenOffOrLock();
         }
     } else {
         HFTryRestoreAfterUnlockIfCoverSheetDismissed();
@@ -916,6 +985,21 @@ static const void *kHFContextMenuPatchedKey = &kHFContextMenuPatchedKey;
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately
         );
+
+        int blankToken = 0;
+        if (notify_register_dispatch("com.apple.springboard.hasBlankedScreen", &blankToken, dispatch_get_main_queue(), ^(int token) {
+            uint64_t state = 0;
+            notify_get_state(token, &state);
+            g_hfScreenBlanked = (state != 0);
+            if (g_hfScreenBlanked) {
+                [[HyperWindowManager sharedManager] hideAllForLockScreen];
+            }
+        }) == NOTIFY_STATUS_OK) {
+            uint64_t initState = 0;
+            if (notify_get_state(blankToken, &initState) == NOTIFY_STATUS_OK) {
+                g_hfScreenBlanked = (initState != 0);
+            }
+        }
 
         HFLog(@"Loaded in SpringBoard (iOS %@)", [UIDevice currentDevice].systemVersion);
         %init(SpringBoardHooks);
