@@ -18,16 +18,30 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup roothide Theos + iOS 16.5 SDK
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           export CI=1
           export THEOS_SWIFT_TOOLCHAIN=n
+
+          # Allow the installer to fail only at the SDK step if the API is rate-limited;
+          # Theos + toolchain are already installed before that point.
+          set +e
           curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos \
             | sed 's/ libxml2/ libxml2-dev/' | bash
+          set -e
+
+          # Toolchain must exist regardless of the SDK step result
+          test -x "$HOME/theos/toolchain/linux/iphone/bin/clang"
+
+          # Fallback: direct release-asset download, bypassing api.github.com
           if [ ! -d "$HOME/theos/sdks/iPhoneOS16.5.sdk" ]; then
             mkdir -p "$HOME/theos/sdks"
             curl -fsSL https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz \
               | tar -xJf - -C "$HOME/theos/sdks"
           fi
+
+          test -d "$HOME/theos/sdks/iPhoneOS16.5.sdk"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
           echo "$HOME/theos/bin" >> "$GITHUB_PATH"
 
