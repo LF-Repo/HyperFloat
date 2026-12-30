@@ -26,18 +26,17 @@ jobs:
             libplist-dev libssl-dev uuid-dev \
             libusbmuxd-dev libirecovery-1.0-dev \
             libxml2-dev fakeroot dpkg-dev
-          git clone --depth 1 https://github.com/ProcursusTeam/ldid.git /tmp/ldid
-          cd /tmp/ldid
-          make -j"$(nproc)"
-          sudo install -m 0755 ldid /usr/local/bin/ldid
 
       - name: Setup roothide Theos + iOS 16.5 SDK
         run: |
-          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/theos"
-          mkdir -p "$HOME/theos/sdks"
-          curl -fsSL https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz \
-            | tar -xJf - -C "$HOME/theos/sdks"
-          ls -ld "$HOME/theos/sdks/iPhoneOS16.5.sdk"
+          export CI=1
+          export THEOS_SWIFT_TOOLCHAIN=n
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos)"
+          if [ ! -d "$HOME/theos/sdks/iPhoneOS16.5.sdk" ]; then
+            mkdir -p "$HOME/theos/sdks"
+            curl -fsSL https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz \
+              | tar -xJf - -C "$HOME/theos/sdks"
+          fi
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
           echo "$HOME/theos/bin" >> "$GITHUB_PATH"
 
