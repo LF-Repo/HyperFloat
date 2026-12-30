@@ -1,4 +1,4 @@
-name: Build HyperFloat (Linux)
+name: Build HyperFloat (Linux Rootless arm64)
 
 on:
   push:
@@ -21,44 +21,47 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            make git curl xz-utils perl \
+            make git curl xz-utils perl pkg-config \
             clang lld \
             libplist-dev libssl-dev uuid-dev \
             libusbmuxd-dev libirecovery-1.0-dev \
-            fakeroot dpkg-dev
-          # Build ldid from source — Theos on Linux needs it on PATH
+            libxml2-dev fakeroot dpkg-dev
           git clone --depth 1 https://github.com/ProcursusTeam/ldid.git /tmp/ldid
           cd /tmp/ldid
           make -j"$(nproc)"
           sudo install -m 0755 ldid /usr/local/bin/ldid
-          ldid -h || true
 
       - name: Setup roothide Theos + iOS 16.5 SDK
         run: |
           git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/theos"
           mkdir -p "$HOME/theos/sdks"
-          curl -fsSL https://github.com/theos/sdks/releases/download/v16.5/iPhoneOS16.5.sdk.tar.xz \
+          curl -fsSL https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz \
             | tar -xJf - -C "$HOME/theos/sdks"
+          ls -ld "$HOME/theos/sdks/iPhoneOS16.5.sdk"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
           echo "$HOME/theos/bin" >> "$GITHUB_PATH"
 
       - name: Build Rootless package (arm64)
         run: |
           make clean
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless ARCHS=arm64
+          make package FINALPACKAGE=1 \
+            THEOS_PACKAGE_SCHEME=rootless \
+            ARCHS=arm64 \
+            THEOS="$HOME/theos"
 
       - name: Verify built package
         run: |
           ls -lh packages/*.deb
           for deb in packages/*.deb; do
             echo "=== $deb ==="
-            "$HOME/theos/bin/dpkg-deb" -I "$deb" || dpkg-deb -I "$deb"
+            dpkg-deb -I "$deb"
+            echo "Architecture: $(dpkg-deb -f "$deb" Architecture)"
           done
 
       - name: Upload deb artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: HyperFloat-arm64
+          name: HyperFloat-arm64-rootless
           path: packages/*.deb
 
       - name: Publish GitHub Release
