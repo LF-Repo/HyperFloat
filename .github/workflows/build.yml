@@ -1,11 +1,9 @@
-name: Build HyperFloat
+name: Build HyperFloat (Linux)
 
 on:
   push:
-    branches:
-      - main
-    tags:
-      - "v*"
+    branches: [ main ]
+    tags: [ "v*" ]
   workflow_dispatch:
 
 permissions:
@@ -13,46 +11,54 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install build tools
+      - name: Install build dependencies
         run: |
-          brew install ldid dpkg
-          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y \
+            make git curl xz-utils perl \
+            clang lld \
+            libplist-dev libssl-dev uuid-dev \
+            libusbmuxd-dev libirecovery-1.0-dev \
+            fakeroot dpkg-dev
+          # Build ldid from source — Theos on Linux needs it on PATH
+          git clone --depth 1 https://github.com/ProcursusTeam/ldid.git /tmp/ldid
+          cd /tmp/ldid
+          make -j"$(nproc)"
+          sudo install -m 0755 ldid /usr/local/bin/ldid
+          ldid -h || true
 
-      - name: Setup RootHide Theos and iOS 16.5 SDK
+      - name: Setup roothide Theos + iOS 16.5 SDK
         run: |
           git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/theos"
-          curl -fsSL https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz \
+          mkdir -p "$HOME/theos/sdks"
+          curl -fsSL https://github.com/theos/sdks/releases/download/v16.5/iPhoneOS16.5.sdk.tar.xz \
             | tar -xJf - -C "$HOME/theos/sdks"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
-
-      - name: Build RootHide package (arm64e)
-        run: |
-          make clean
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
 
       - name: Build Rootless package (arm64)
         run: |
           make clean
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless ARCHS=arm64
 
-      - name: Verify built packages
+      - name: Verify built package
         run: |
           ls -lh packages/*.deb
           for deb in packages/*.deb; do
             echo "=== $deb ==="
-            dpkg-deb -I "$deb"
+            "$HOME/theos/bin/dpkg-deb" -I "$deb" || dpkg-deb -I "$deb"
           done
 
       - name: Upload deb artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: HyperFloat-debs
+          name: HyperFloat-arm64
           path: packages/*.deb
 
       - name: Publish GitHub Release
