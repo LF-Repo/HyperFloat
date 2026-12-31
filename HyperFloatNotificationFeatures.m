@@ -10,6 +10,7 @@
 #import "HyperFloatNotificationFeatures.h"
 
 extern void HFFloatShortcutForBundleIdentifier(NSString *bundleID, BOOL maxWindow);
+extern void HFFloatShortcutForBundleIdentifierFromRect(NSString *bundleID, BOOL maxWindow, CGRect fromRect);
 
 // ============================================================================
 // 场景分类与常量
@@ -517,7 +518,8 @@ static void HFNotifTryInvokeDefaultActionForDeepLink(UIViewController *vc, id re
 }
 
 // 统一触发入口：打开小窗 + 收起横幅/通知中心 + 尝试直达通知详情
-static void HFNotifTriggerOpenFloatingWindow(UIViewController *vc, HFNotifScene scene, NSString *reason) {
+// fromRect 非空时（目前用于横幅下拉触发），小窗将从该横向通知圆角矩形位置形变展开
+static void HFNotifTriggerOpenFloatingWindowFromRect(UIViewController *vc, HFNotifScene scene, NSString *reason, CGRect fromRect) {
     if (!vc) return;
 
     // 防抖：避免同一次交互同时触发点击和长按
@@ -535,8 +537,8 @@ static void HFNotifTriggerOpenFloatingWindow(UIViewController *vc, HFNotifScene 
     g_hfLastNotifTriggerTime = now;
     BOOL openMaxWindow = !g_notifMiniWindow;
 
-    HFLog(@"[NotifFloat] TRIGGER reason=%@ scene=%ld bid=%@ maxWindow=%d",
-          reason, (long)scene, bundleID, openMaxWindow);
+    HFLog(@"[NotifFloat] TRIGGER reason=%@ scene=%ld bid=%@ maxWindow=%d fromRect=%@",
+          reason, (long)scene, bundleID, openMaxWindow, NSStringFromCGRect(fromRect));
 
     // 1. 开启直达路由窗口期（1.5s 内拦截 SBMainWorkspace 对该 App 的全屏激活，改为向小窗投递 BSAction）
     g_hfRouteTargetBundleID = [bundleID copy];
@@ -550,9 +552,13 @@ static void HFNotifTriggerOpenFloatingWindow(UIViewController *vc, HFNotifScene 
         HFNotifDismissCoverSheetIfNeeded();
     }
 
-    // 3. 立即以小窗拉起目标 App（作为主通道与兜底）
+    // 3. 立即以小窗拉起目标 App（横幅下拉带 fromRect 走通知形变动画，其余走标准入场）
     dispatch_async(dispatch_get_main_queue(), ^{
-        HFFloatShortcutForBundleIdentifier(bundleID, openMaxWindow);
+        if (!CGRectIsEmpty(fromRect)) {
+            HFFloatShortcutForBundleIdentifierFromRect(bundleID, openMaxWindow, fromRect);
+        } else {
+            HFFloatShortcutForBundleIdentifier(bundleID, openMaxWindow);
+        }
     });
 
     // 4. 稍微延后 0.05s 尝试触发通知默认动作，由 SBMainWorkspace hook 截获 BSAction 并投递进小窗 FBScene
@@ -560,6 +566,16 @@ static void HFNotifTriggerOpenFloatingWindow(UIViewController *vc, HFNotifScene 
                    dispatch_get_main_queue(), ^{
         HFNotifTryInvokeDefaultActionForDeepLink(vc, request);
     });
+}
+
+static CGRect HFNotifCaptureCardMorphRect(UIView *view) {
+    if (!view) return CGRectZero;
+    CGRect rect = view.superview ? [view.superview convertRect:view.frame toView:nil] : view.frame;
+    if (rect.size.width < 120.0 || rect.size.height < 40.0) {
+        CGFloat sw = [UIScreen mainScreen].bounds.size.width;
+        return CGRectMake(12.0, 56.0, sw - 24.0, 84.0);
+    }
+    return rect;
 }
 
 // 从 SBWorkspaceTransitionRequest 中提取目标 bundleID 与 BSAction 集合
@@ -837,11 +853,12 @@ BOOL HFNotificationShouldInterceptWorkspaceTransition(id workspace, id request) 
     g_hfActiveNotifGrabView = self.view;
 
     if (self.activeHoldMode == HFNotifHoldModeLongPressOnly) {
+        CGRect morphRect = HFNotifCaptureCardMorphRect(self.view);
         self.phase = HFNotifTouchPhaseFired;
         self.state = UIGestureRecognizerStateBegan;
         [self _playMediumHaptic];
         [self _resetCardTransformAnimated:YES];
-        HFNotifTriggerOpenFloatingWindow(vc, self.activeScene, @"longPressOnly");
+        HFNotifTriggerOpenFloatingWindowFromRect(vc, self.activeScene, @"longPressOnly", morphRect);
         self.state = UIGestureRecognizerStateEnded;
         return;
     }
@@ -879,10 +896,11 @@ BOOL HFNotificationShouldInterceptWorkspaceTransition(id workspace, id request) 
                 [self _applyCardTransformScale:1.02 translateY:visualY animated:NO];
                 HFLog(@"[NotifFloat] banner direct swipe-down began (dy=%.1f)", dy);
                 if (dy >= kHFNotifSwipeDirectDist) {
+                    CGRect morphRect = HFNotifCaptureCardMorphRect(self.view);
                     self.phase = HFNotifTouchPhaseFired;
                     [self _playMediumHaptic];
                     [self _resetCardTransformAnimated:YES];
-                    HFNotifTriggerOpenFloatingWindow(self.shortLookVC, self.activeScene, @"bannerSwipeDown");
+                    HFNotifTriggerOpenFloatingWindowFromRect(self.shortLookVC, self.activeScene, @"bannerSwipeDown", morphRect);
                     self.state = UIGestureRecognizerStateEnded;
                 }
             }
@@ -905,10 +923,11 @@ BOOL HFNotificationShouldInterceptWorkspaceTransition(id workspace, id request) 
             CGFloat visualY = (dy >= 0.0) ? MIN(dy * 0.45, 36.0) : 0.0;
             [self _applyCardTransformScale:1.02 translateY:visualY animated:NO];
             if (dy >= kHFNotifSwipeDirectDist) {
+                CGRect morphRect = HFNotifCaptureCardMorphRect(self.view);
                 self.phase = HFNotifTouchPhaseFired;
                 [self _playMediumHaptic];
                 [self _resetCardTransformAnimated:YES];
-                HFNotifTriggerOpenFloatingWindow(self.shortLookVC, self.activeScene, @"bannerSwipeDown");
+                HFNotifTriggerOpenFloatingWindowFromRect(self.shortLookVC, self.activeScene, @"bannerSwipeDown", morphRect);
                 self.state = UIGestureRecognizerStateEnded;
             }
             return;
@@ -921,10 +940,11 @@ BOOL HFNotificationShouldInterceptWorkspaceTransition(id workspace, id request) 
 
         if (self.phase == HFNotifTouchPhaseGrabbed && dy >= kHFNotifPullArmDistance) {
             if (self.activeHoldMode == HFNotifHoldModeHoldPullImmediate) {
+                CGRect morphRect = HFNotifCaptureCardMorphRect(self.view);
                 self.phase = HFNotifTouchPhaseFired;
                 [self _playMediumHaptic];
                 [self _resetCardTransformAnimated:YES];
-                HFNotifTriggerOpenFloatingWindow(self.shortLookVC, self.activeScene, @"holdPullImmediate");
+                HFNotifTriggerOpenFloatingWindowFromRect(self.shortLookVC, self.activeScene, @"holdPullImmediate", morphRect);
                 self.state = UIGestureRecognizerStateEnded;
             } else {
                 self.phase = HFNotifTouchPhaseArmed;
@@ -955,12 +975,13 @@ BOOL HFNotificationShouldInterceptWorkspaceTransition(id workspace, id request) 
                        self.activeHoldMode == HFNotifHoldModeHoldPullRelease);
     UIViewController *vc = self.shortLookVC;
     HFNotifScene scene = self.activeScene;
+    CGRect morphRect = shouldOpen ? HFNotifCaptureCardMorphRect(self.view) : CGRectZero;
 
     self.phase = HFNotifTouchPhaseIdle;
     [self _resetCardTransformAnimated:YES];
 
     if (shouldOpen && vc) {
-        HFNotifTriggerOpenFloatingWindow(vc, scene, @"holdPullRelease");
+        HFNotifTriggerOpenFloatingWindowFromRect(vc, scene, @"holdPullRelease", morphRect);
     }
 
     if (self.state == UIGestureRecognizerStateBegan || self.state == UIGestureRecognizerStateChanged) {
@@ -1080,6 +1101,7 @@ BOOL HFNotificationHandleTapIfIntercepted(UIViewController *shortLookVC) {
     NSString *bundleID = HFNotifBundleIDFromRequest(request);
     if (HFNotifShouldSkipForBundleID(bundleID)) return NO;
 
-    HFNotifTriggerOpenFloatingWindow(shortLookVC, scene, @"tap");
+    CGRect morphRect = HFNotifCaptureCardMorphRect(shortLookVC.view);
+    HFNotifTriggerOpenFloatingWindowFromRect(shortLookVC, scene, @"tap", morphRect);
     return YES;
 }

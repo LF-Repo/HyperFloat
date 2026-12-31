@@ -2056,6 +2056,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 #pragma mark - 状态机切换动画
 
 - (void)switchToState:(HyperFloatingState)state animated:(BOOL)animated {
+    HyperFloatingState previousState = _currentState;
     _currentState = state;
     if (state != HyperFloatingStateHidden) {
         CGRect curVp = [self hyperPhysicalScreenBounds];
@@ -2125,6 +2126,21 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     [self _hidePillImmediately];
 
+    // 从零呼出普通大窗时，先无动画摆好顶部小药丸、底部滑条和左右底角弧线并保持隐形，
+    // 待窗口展开到位后再延迟渐变显示，避免底角弧线从屏幕左上角飞入
+    BOOL deferChromeFadeIn = (animated && previousState == HyperFloatingStateHidden && state == HyperFloatingStateExpanded);
+    if (deferChromeFadeIn) {
+        [self _cancelCornerArcsTimer];
+        [UIView performWithoutAnimation:^{
+            self.headerHandleBar.frame = CGRectMake((targetFrame.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
+            self.headerHandleBar.alpha = 0.0;
+            [self _layoutBottomChromeForFrame:targetFrame expanded:YES];
+            self.bottomHandleBar.alpha = 0.0;
+            self.bottomLeftArcView.alpha = 0.0;
+            self.bottomRightArcView.alpha = 0.0;
+        }];
+    }
+
     // 收缩进入贴边单图标前，先无动画将 appIconView 置于当前窗口正中心，避免从左上角 (0,0) 滑入
     BOOL enteringDock = (state == HyperFloatingStateDockedLeft || state == HyperFloatingStateDockedRight);
     if (enteringDock && self.appIconView.alpha < 0.05) {
@@ -2147,6 +2163,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
         self.headerHandleBar.frame = CGRectMake((targetFrame.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
         [self _layoutBottomChromeForFrame:targetFrame expanded:(state == HyperFloatingStateExpanded)];
+        if (deferChromeFadeIn) {
+            self.bottomHandleBar.alpha = 0.0;
+            self.bottomLeftArcView.alpha = 0.0;
+            self.bottomRightArcView.alpha = 0.0;
+        }
         [UIView performWithoutAnimation:^{
             [self _updateTouchZonesForSize:targetFrame.size expanded:(state == HyperFloatingStateExpanded)];
         }];
@@ -2154,8 +2175,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             self.shellOutlineView.alpha = 0.0;
         }
 
-        // 顶部横条仅在大窗态显示；缩至迷你挂起小窗或贴边态时直接隐藏
-        self.headerHandleBar.alpha = (state == HyperFloatingStateExpanded) ? 1.0 : 0.0;
+        // 顶部横条仅在大窗态显示；缩至迷你挂起小窗或贴边态时直接隐藏（从零呼出大窗时延后淡入）
+        self.headerHandleBar.alpha = (state == HyperFloatingStateExpanded && !deferChromeFadeIn) ? 1.0 : 0.0;
         self.contentView.alpha = showIconMask ? 0.0 : 1.0;
 
         if (showIconMask) {
@@ -2199,7 +2220,26 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     };
 
     if (state == HyperFloatingStateExpanded) {
-        [self wakeCornerArcs];
+        if (deferChromeFadeIn) {
+            __weak typeof(self) weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.28 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf || strongSelf.currentState != HyperFloatingStateExpanded) return;
+                [UIView animateWithDuration:0.22
+                                      delay:0.0
+                                    options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                                 animations:^{
+                    if (!strongSelf.isPillVisible) {
+                        strongSelf.headerHandleBar.alpha = 1.0;
+                    }
+                    strongSelf.bottomHandleBar.alpha = 1.0;
+                } completion:nil];
+                [strongSelf wakeCornerArcs];
+            });
+        } else {
+            [self wakeCornerArcs];
+        }
     } else {
         [self _cancelCornerArcsTimer];
     }

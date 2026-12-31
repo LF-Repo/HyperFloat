@@ -14,6 +14,7 @@
 - (HyperFloatingWindow *)showWindowForApp:(id)app atPoint:(CGPoint)point isLeft:(BOOL)isLeft;
 - (HyperFloatingWindow *)showMiniWindowForApp:(id)app;
 - (HyperFloatingWindow *)showMaxWindowForApp:(id)app;
+- (HyperFloatingWindow *)showWindowForApp:(id)app maxWindow:(BOOL)maxWindow fromRect:(CGRect)fromRect;
 - (HyperFloatingWindow *)showBlankTestWindow;
 
 - (void)removeWindow:(HyperFloatingWindow *)window;

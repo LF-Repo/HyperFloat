@@ -229,17 +229,19 @@ static void HFWakeApplicationWithoutForegrounding(SBApplication *app) {
     }
 }
 
-static void HFOpenFloatingNow(SBApplication *app, BOOL maxWindow) {
+static void HFOpenFloatingNowFromRect(SBApplication *app, BOOL maxWindow, CGRect fromRect) {
     if (!app) return;
     HyperWindowManager *manager = [HyperWindowManager sharedManager];
-    if (maxWindow) {
+    if (!CGRectIsEmpty(fromRect)) {
+        [manager showWindowForApp:app maxWindow:maxWindow fromRect:fromRect];
+    } else if (maxWindow) {
         [manager showMaxWindowForApp:app];
     } else {
         [manager showMiniWindowForApp:app];
     }
 }
 
-static void HFFloatShortcutAttempt(NSString *bundleID, BOOL maxWindow, NSInteger attempt) {
+static void HFFloatShortcutAttemptFromRect(NSString *bundleID, BOOL maxWindow, CGRect fromRect, NSInteger attempt) {
     if (!bundleID.length) return;
     SBApplication *app = HFApplicationForBundleIdentifier(bundleID);
     if (!app) return;
@@ -247,18 +249,18 @@ static void HFFloatShortcutAttempt(NSString *bundleID, BOOL maxWindow, NSInteger
     // 进程已存活时零延迟直接弹窗（由 HyperFloatingViewController 自身高速异步拉取 Scene，不再阻塞等待）
     if (HFApplicationHasLiveProcess(app) || attempt >= 3) {
         HFForceCreateMainSceneForApp(app);
-        HFOpenFloatingNow(app, maxWindow);
+        HFOpenFloatingNowFromRect(app, maxWindow, fromRect);
         return;
     }
 
     HFWakeApplicationWithoutForegrounding(app);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        HFFloatShortcutAttempt(bundleID, maxWindow, attempt + 1);
+        HFFloatShortcutAttemptFromRect(bundleID, maxWindow, fromRect, attempt + 1);
     });
 }
 
-void HFFloatShortcutForBundleIdentifier(NSString *bundleID, BOOL maxWindow) {
+void HFFloatShortcutForBundleIdentifierFromRect(NSString *bundleID, BOOL maxWindow, CGRect fromRect) {
     if (!bundleID.length) return;
 
     SBApplication *app = HFApplicationForBundleIdentifier(bundleID);
@@ -266,12 +268,16 @@ void HFFloatShortcutForBundleIdentifier(NSString *bundleID, BOOL maxWindow) {
 
     if ([[HyperWindowManager sharedManager] isHostingBundleID:bundleID] || HFApplicationHasLiveProcess(app)) {
         HFForceCreateMainSceneForApp(app);
-        HFOpenFloatingNow(app, maxWindow);
+        HFOpenFloatingNowFromRect(app, maxWindow, fromRect);
         return;
     }
 
     HFWakeApplicationWithoutForegrounding(app);
-    HFFloatShortcutAttempt(bundleID, maxWindow, 0);
+    HFFloatShortcutAttemptFromRect(bundleID, maxWindow, fromRect, 0);
+}
+
+void HFFloatShortcutForBundleIdentifier(NSString *bundleID, BOOL maxWindow) {
+    HFFloatShortcutForBundleIdentifierFromRect(bundleID, maxWindow, CGRectZero);
 }
 
 // ============================================================================

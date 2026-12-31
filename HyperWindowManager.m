@@ -201,6 +201,94 @@
     return window;
 }
 
+- (HyperFloatingWindow *)showWindowForApp:(id)app maxWindow:(BOOL)maxWindow fromRect:(CGRect)fromRect {
+    if (CGRectIsEmpty(fromRect) || fromRect.size.width < 40.0 || fromRect.size.height < 24.0) {
+        return maxWindow ? [self showMaxWindowForApp:app] : [self showMiniWindowForApp:app];
+    }
+
+    NSString *bid = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
+    if (!bid.length) return nil;
+
+    HyperFloatingWindow *existing = [self windowForBundleID:bid];
+    HyperFloatingWindow *window = existing ?: [self _createNewWindow];
+    [window ensureBoundToMainScene];
+    window.hidden = NO;
+    window.alpha = 1.0;
+
+    g_floatingShowTimestamps[bid] = @(CACurrentMediaTime());
+
+    HyperFloatingViewController *vc = window.hyperVC;
+    if (g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
+        [window applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
+    }
+    if (!existing) {
+        [vc hostApplication:app];
+    }
+
+    CGRect bounds = (window.bounds.size.width > 0.0 && window.bounds.size.height > 0.0) ? window.bounds : [UIScreen mainScreen].bounds;
+    CGFloat screenW = bounds.size.width;
+    CGFloat screenH = bounds.size.height;
+    BOOL isViewportLandscape = (screenW > screenH);
+    CGFloat topSafe = isViewportLandscape ? 12.0 : 54.0;
+    CGFloat bottomSafe = isViewportLandscape ? 12.0 : 45.0;
+    CGRect logical = [vc hyperLogicalScreenBounds];
+    CGFloat portraitAspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
+
+    if (maxWindow) {
+        CGFloat expW, expH;
+        if ([vc isHostedSceneLandscape]) {
+            expW = isViewportLandscape ? MIN(screenW * 0.52, 420.0) : (screenW * 0.86);
+            expH = MIN(expW / portraitAspect, screenH - topSafe - bottomSafe);
+        } else if (isViewportLandscape) {
+            expH = MIN(screenH - topSafe - bottomSafe, 320.0);
+            expW = expH / portraitAspect;
+        } else {
+            expW = screenW * 0.70;
+            expH = MIN(expW * portraitAspect, screenH - topSafe - bottomSafe);
+        }
+        vc.expandedFrame = CGRectMake((screenW - expW) * 0.5, MAX(topSafe, (screenH - expH) * 0.5), expW, expH);
+    } else {
+        CGFloat miniW = g_miniWindowWidth;
+        CGFloat miniH = ([vc isHostedSceneLandscape]) ? (miniW / portraitAspect) : (miniW * portraitAspect);
+        vc.miniFrame = CGRectMake(screenW - miniW - 12.0, MAX(topSafe, 96.0), miniW, miniH);
+    }
+
+    // 修正起点矩形到当前窗口坐标系边界内（支持横幅顶部与通知中心任意高度卡片原位形变）
+    CGRect startRect = fromRect;
+    if (startRect.size.width > screenW - 16.0) {
+        startRect.size.width = screenW - 24.0;
+        startRect.origin.x = 12.0;
+    }
+    if (startRect.origin.x < 8.0) startRect.origin.x = 8.0;
+    if (CGRectGetMaxX(startRect) > screenW - 8.0) {
+        startRect.origin.x = MAX(8.0, screenW - 8.0 - startRect.size.width);
+    }
+    if (startRect.origin.y < 12.0) startRect.origin.y = topSafe;
+    CGFloat maxStartY = MAX(topSafe, screenH - startRect.size.height - 16.0);
+    if (startRect.origin.y > maxStartY) startRect.origin.y = maxStartY;
+
+    [UIView performWithoutAnimation:^{
+        vc.windowWrapperView.transform = CGAffineTransformIdentity;
+        vc.windowWrapperView.frame = startRect;
+        vc.windowWrapperView.alpha = 0.88;
+        vc.containerBlurView.layer.cornerRadius = 24.0;
+        vc.shellOutlineView.layer.cornerRadius = 24.0;
+
+        CGFloat startIcon = MIN(44.0, startRect.size.height - 16.0);
+        if (startIcon > 16.0) {
+            vc.appIconView.frame = CGRectMake((startRect.size.width - startIcon) * 0.5,
+                                              (startRect.size.height - startIcon) * 0.5,
+                                              startIcon, startIcon);
+            vc.appIconView.layer.cornerRadius = startIcon * 0.22;
+        }
+        [vc.windowWrapperView layoutIfNeeded];
+    }];
+
+    [vc switchToState:(maxWindow ? HyperFloatingStateExpanded : HyperFloatingStateMini) animated:YES];
+    [self bringWindowToFront:window];
+    return window;
+}
+
 - (HyperFloatingWindow *)showBlankTestWindow {
     // 若已有空白测试窗则直接复用
     for (HyperFloatingWindow *w in _windows) {
