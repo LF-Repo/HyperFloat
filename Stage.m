@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 // Private SpringBoard / FrontBoard / RunningBoard interfaces used here
 @interface HSMSettings : NSObject
@@ -38,11 +39,18 @@
 @interface SBApplication : NSObject
 - (NSString *)bundleIdentifier;
 - (HSMProcessState *)processState;
+- (NSString *)displayName;
+- (id)mainSceneHandle;
 @end
 @interface UIApplication (HSM)
 - (SBApplication *)_accessibilityFrontMostApplication;
 - (NSInteger)activeInterfaceOrientation;
 - (void)_simulateHomeButtonPress;
+- (BOOL)launchApplicationWithIdentifier:(NSString *)identifier suspended:(BOOL)suspended;
+@end
+@interface SBApplicationController : NSObject
++ (instancetype)sharedInstance;
+- (SBApplication *)applicationWithBundleIdentifier:(NSString *)identifier;
 @end
 @interface RBSTarget : NSObject
 + (instancetype)targetWithPid:(int)pid;
@@ -171,6 +179,8 @@ static NSString *HSMSignature(NSArray *layers) {
 @property (nonatomic, assign) BOOL refreshPending;
 @property (nonatomic, assign) BOOL closed;
 @property (nonatomic, assign) BOOL ready;
+@property (nonatomic, assign) NSInteger orientation;
+@property (nonatomic, copy) NSString *name;
 @end
 
 @implementation HSMApp
@@ -245,7 +255,9 @@ static NSString *HSMSignature(NSArray *layers) {
 
 - (void)pushSettings {
     CGRect frame = self.sceneFrame;
+    NSInteger orientation = self.orientation;
     [self.scene updateSettingsWithBlock:^(HSMSettings *settings) {
+        [settings setInterfaceOrientation:orientation];
         [settings setForeground:YES];
         [settings setFrame:frame];
     }];
@@ -288,6 +300,14 @@ static NSString *HSMSignature(NSArray *layers) {
 @property (nonatomic, copy) NSString *lastFront;
 @property (nonatomic, copy) NSString *pendingFront;
 @property (nonatomic, assign) CFAbsoluteTime busyUntil;
+@property (nonatomic, weak) HSMApp *active;
+@property (nonatomic, copy) NSString *launching;
+@property (nonatomic, strong) UIView *corner;
+@property (nonatomic, strong) UIView *outline;
+@property (nonatomic, strong) UIView *topStrip;
+@property (nonatomic, strong) UIView *menu;
+@property (nonatomic, strong) UIView *tiles;
+- (BOOL)interceptLaunch:(NSString *)bundleID;
 @end
 
 @implementation HSMController
@@ -342,6 +362,25 @@ static NSString *HSMSignature(NSArray *layers) {
     [root addSubview:self.tab];
     [root addSubview:self.button];
     [root addSubview:self.edge];
+
+    self.corner = [[UIView alloc] initWithFrame:CGRectMake(width - 34, height - 34, 34, 34)];
+    UILabel *grip = [[UILabel alloc] initWithFrame:self.corner.bounds];
+    grip.text = @"\u25E2";
+    grip.font = [UIFont systemFontOfSize:26];
+    grip.textAlignment = NSTextAlignmentCenter;
+    grip.textColor = [UIColor colorWithWhite:0.5 alpha:0.9];
+    [self.corner addSubview:grip];
+    [self.corner addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(cornerDrag:)]];
+    self.corner.hidden = YES;
+    [root addSubview:self.corner];
+
+    self.topStrip = [[UIView alloc] initWithFrame:CGRectMake(width / 2.0 - 150, 0, 300, 16)];
+    UILongPressGestureRecognizer *top = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(topHeld:)];
+    top.minimumPressDuration = 0.3;
+    top.allowableMovement = 2000;
+    [self.topStrip addGestureRecognizer:top];
+    [root addSubview:self.topStrip];
+    [UIDevice currentDevice].batteryMonitoringEnabled = YES;
     [self orient];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(rotated)
                                                  name:UIDeviceOrientationDidChangeNotification object:nil];
@@ -379,62 +418,258 @@ static NSString *HSMSignature(NSArray *layers) {
 
 - (void)openFrontApp {
     [self hideButton];
-    SBApplication *app = [[UIApplication sharedApplication] _accessibilityFrontMostApplication];
-    NSString *bundleID = [app bundleIdentifier];
-    if (!bundleID || self.apps.count >= (NSUInteger)HSMPref(@"maxWindows", 3)) return;
-    for (HSMApp *item in self.apps) if ([item.bundleID isEqualToString:bundleID]) return;
+    NSString *bundleID = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
+    if (bundleID) [self openBundle:bundleID goHome:YES frame:CGRectZero];
+}
 
+- (SBApplication *)application:(NSString *)bundleID {
+    return [[NSClassFromString(@"SBApplicationController") sharedInstance] applicationWithBundleIdentifier:bundleID];
+}
+
+- (HSMApp *)itemFor:(NSString *)bundleID {
+    for (HSMApp *item in self.apps) if ([item.bundleID isEqualToString:bundleID]) return item;
+    return nil;
+}
+
+- (FBScene *)sceneFor:(NSString *)bundleID {
     __block FBScene *found = nil;
     NSString *wanted = [bundleID stringByAppendingString:@"-"];
     [[NSClassFromString(@"FBSceneManager") sharedInstance] enumerateScenesWithBlock:^(FBScene *scene) {
         if (!found && [[scene identifier] containsString:wanted]) found = scene;
     }];
-    if (!found) { HSMLog(@"no scene"); return; }
+    return found;
+}
 
-    HSMApp *item = [HSMApp new];
-    item.scene = found;
-    item.bundleID = bundleID;
-    item.originalFrame = [[found settings] frame];
-    NSInteger orientation = [[found settings] interfaceOrientation];
-    item.swapAxes = UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)orientation)
-                    && item.originalFrame.size.width < item.originalFrame.size.height;
-    HSMLog([NSString stringWithFormat:@"open %@ frame=%@ orientation=%ld", bundleID,
-            NSStringFromCGRect(item.originalFrame), (long)orientation]);
+- (void)openBundle:(NSString *)bundleID goHome:(BOOL)goHome frame:(CGRect)frame {
+    HSMApp *existing = [self itemFor:bundleID];
+    if (existing) {
+        [self restoreItem:existing];
+        [self raise:existing];
+        return;
+    }
+    if (self.launching) return;
+    while (self.apps.count && self.apps.count >= (NSUInteger)HSMPref(@"maxWindows", 3)) {
+        [self close:self.apps.firstObject background:YES];
+    }
+    self.launching = bundleID;
+    self.busyUntil = CFAbsoluteTimeGetCurrent() + 6.0;
+    if (goHome) HSMGoHome();
+    if (![[[self application:bundleID] processState] pid]) {
+        [[UIApplication sharedApplication] launchApplicationWithIdentifier:bundleID suspended:YES];
+    }
+    [self waitFor:bundleID frame:frame attempt:0];
+}
 
+// A cold app needs a moment before it has a process and a scene
+- (void)waitFor:(NSString *)bundleID frame:(CGRect)frame attempt:(int)attempt {
+    SBApplication *app = [self application:bundleID];
     int pid = [[app processState] pid];
-    if (pid > 0) {
-        id target = [NSClassFromString(@"RBSTarget") targetWithPid:pid];
-        id attribute = [NSClassFromString(@"RBSDomainAttribute") attributeWithDomain:@"com.apple.frontboard"
-                                                                               name:@"Workspace-ForegroundFocal"];
-        if (target && attribute) {
-            item.assertion = [[NSClassFromString(@"RBSAssertion") alloc] initWithExplanation:@"StageProto"
-                                                                                     target:target
-                                                                                 attributes:@[attribute]];
-            NSError *error = nil;
-            if (![item.assertion acquireWithError:&error]) HSMLog([error description] ?: @"assertion failed");
+    FBScene *scene = [self sceneFor:bundleID];
+    if (scene && pid > 0 && attempt >= 3) {
+        [self attach:bundleID scene:scene pid:pid frame:frame];
+        return;
+    }
+    if (attempt >= 30) {
+        HSMLog([NSString stringWithFormat:@"launch timed out %@", bundleID]);
+        self.launching = nil;
+        self.busyUntil = CFAbsoluteTimeGetCurrent() + 1.0;
+        self.lastFront = bundleID;
+        [[UIApplication sharedApplication] launchApplicationWithIdentifier:bundleID suspended:NO];
+        return;
+    }
+    if (attempt == 3 || attempt == 10) {
+        id handle = [app respondsToSelector:@selector(mainSceneHandle)] ? [app mainSceneHandle] : nil;
+        for (NSString *name in @[@"_createSceneIfNeeded", @"_activateSceneIfNeeded"]) {
+            SEL sel = NSSelectorFromString(name);
+            if ([handle respondsToSelector:sel]) ((void (*)(id, SEL))objc_msgSend)(handle, sel);
         }
     }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self waitFor:bundleID frame:frame attempt:attempt + 1];
+    });
+}
 
-    self.busyUntil = CFAbsoluteTimeGetCurrent() + 2.0;
-    HSMGoHome();
+- (void)attach:(NSString *)bundleID scene:(FBScene *)scene pid:(int)pid frame:(CGRect)frame {
+    HSMApp *item = [HSMApp new];
+    item.scene = scene;
+    item.bundleID = bundleID;
+    item.name = [[self application:bundleID] displayName] ?: bundleID;
+    item.originalFrame = [[scene settings] frame];
+    if (CGRectIsEmpty(item.originalFrame)) item.originalFrame = [UIScreen mainScreen].fixedCoordinateSpace.bounds;
+    NSInteger now = [[UIApplication sharedApplication] activeInterfaceOrientation];
+    item.orientation = UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)now) ? now : UIInterfaceOrientationLandscapeRight;
+    item.swapAxes = item.originalFrame.size.width < item.originalFrame.size.height;
+    HSMLog([NSString stringWithFormat:@"open %@ frame=%@", bundleID, NSStringFromCGRect(item.originalFrame)]);
+
+    id target = [NSClassFromString(@"RBSTarget") targetWithPid:pid];
+    id attribute = [NSClassFromString(@"RBSDomainAttribute") attributeWithDomain:@"com.apple.frontboard"
+                                                                            name:@"Workspace-ForegroundFocal"];
+    if (target && attribute) {
+        item.assertion = [[NSClassFromString(@"RBSAssertion") alloc] initWithExplanation:@"StageProto"
+                                                                                 target:target
+                                                                             attributes:@[attribute]];
+        NSError *error = nil;
+        if (![item.assertion acquireWithError:&error]) HSMLog([error description] ?: @"assertion failed");
+    }
+
     [self buildCard:item];
     item.card.alpha = 0;
     [self.apps addObject:item];
-    // Attach after the Home animation, and show the window only once it has content
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    if (!CGRectIsEmpty(frame)) [self layout:item frame:frame];
+    else if (HSMPref(@"mode", 0) > 1) [self layout:item frame:[self tileFrame:7]];
+    [self raise:item];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        self.launching = nil;
+        self.busyUntil = CFAbsoluteTimeGetCurrent() + 0.5;
         if (item.closed) return;
         [item applySize];
         [item rebuild];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (item.closed) return;
             item.ready = YES;
-            item.card.transform = CGAffineTransformMakeScale(0.92, 0.92);
-            [UIView animateWithDuration:0.2 animations:^{
-                item.card.alpha = 1;
-                item.card.transform = CGAffineTransformIdentity;
-            }];
+            [UIView animateWithDuration:0.2 animations:^{ item.card.alpha = 1; }];
         });
     });
+}
+
+// Returns YES when the tap was turned into a window
+- (BOOL)interceptLaunch:(NSString *)bundleID {
+    if (HSMPref(@"mode", 0) < 1 || !bundleID) return NO;
+    NSString *front = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
+    if ([front isEqualToString:bundleID]) return NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self openBundle:bundleID goHome:(front != nil) frame:CGRectZero];
+    });
+    return YES;
+}
+
+// Tiles: 0 left, 1 right, 2 top left, 3 top right, 4 bottom left, 5 bottom right, 6 full, 7 centre
+- (CGRect)tileFrame:(NSInteger)tile {
+    CGSize s = self.window.bounds.size;
+    CGFloat top = 24, w = s.width / 2.0, h = s.height - top, half = h / 2.0;
+    switch (tile) {
+        case 0: return CGRectMake(0, top, w, h);
+        case 1: return CGRectMake(w, top, w, h);
+        case 2: return CGRectMake(0, top, w, half);
+        case 3: return CGRectMake(w, top, w, half);
+        case 4: return CGRectMake(0, top + half, w, half);
+        case 5: return CGRectMake(w, top + half, w, half);
+        case 6: return CGRectMake(0, top, s.width, h);
+        default: return CGRectMake((s.width - 760) / 2.0, (s.height - 560) / 2.0, 760, 560);
+    }
+}
+
+// Places a card and its contents; applySize afterwards makes the app lay out again
+- (void)layout:(HSMApp *)item frame:(CGRect)f {
+    item.card.frame = f;
+    item.content.frame = CGRectMake(0, HSMBar, f.size.width, f.size.height - HSMBar);
+    item.handle.frame = CGRectMake(f.size.width - 36, f.size.height - 36, 36, 36);
+}
+
+// Drag the corner of a full screen app to turn it into a window
+- (void)cornerDrag:(UIPanGestureRecognizer *)pan {
+    UIView *root = self.window.rootViewController.view;
+    CGPoint p = [pan locationInView:root];
+    CGSize s = root.bounds.size;
+    CGFloat w = MAX(320, MIN(p.x, s.width - 40)), h = MAX(240, MIN(p.y, s.height - 40));
+    CGRect f = CGRectMake((s.width - w) / 2.0, (s.height - h) / 2.0, w, h);
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        self.outline = [[UIView alloc] initWithFrame:f];
+        self.outline.layer.borderWidth = 3;
+        self.outline.layer.borderColor = [UIColor systemBlueColor].CGColor;
+        self.outline.layer.cornerRadius = 12;
+        [root addSubview:self.outline];
+    }
+    self.outline.frame = f;
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        [self.outline removeFromSuperview];
+        NSString *bundleID = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
+        if (pan.state == UIGestureRecognizerStateEnded && bundleID) [self openBundle:bundleID goHome:YES frame:f];
+    }
+}
+
+// Menu bar: app name, tile button, battery
+- (void)topHeld:(UILongPressGestureRecognizer *)hold {
+    if (hold.state != UIGestureRecognizerStateBegan) return;
+    [self hideMenu];
+    UIView *root = self.window.rootViewController.view;
+    CGFloat x = root.bounds.size.width / 2.0 - 210;
+    self.menu = [[UIView alloc] initWithFrame:CGRectMake(x, 6, 420, 40)];
+    self.menu.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.92];
+    self.menu.layer.cornerRadius = 20;
+
+    UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(18, 0, 180, 40)];
+    SBApplication *front = [[UIApplication sharedApplication] _accessibilityFrontMostApplication];
+    name.text = [front displayName] ?: (self.active.name ?: @"Home");
+    name.textColor = [UIColor whiteColor];
+    name.font = [UIFont boldSystemFontOfSize:15];
+    [self.menu addSubview:name];
+
+    UIButton *tile = [UIButton buttonWithType:UIButtonTypeSystem];
+    tile.frame = CGRectMake(200, 0, 80, 40);
+    tile.tintColor = [UIColor whiteColor];
+    [tile setTitle:@"\u25A6 Tile" forState:UIControlStateNormal];
+    [tile addTarget:self action:@selector(toggleTiles) forControlEvents:UIControlEventTouchUpInside];
+    [self.menu addSubview:tile];
+
+    UILabel *battery = [[UILabel alloc] initWithFrame:CGRectMake(300, 0, 102, 40)];
+    float level = [UIDevice currentDevice].batteryLevel;
+    BOOL charging = [UIDevice currentDevice].batteryState == UIDeviceBatteryStateCharging;
+    battery.text = level < 0 ? @"--" : [NSString stringWithFormat:@"%@%.0f%% \U0001F50B", charging ? @"\u26A1 " : @"", level * 100];
+    battery.textColor = [UIColor whiteColor];
+    battery.textAlignment = NSTextAlignmentRight;
+    battery.font = [UIFont systemFontOfSize:14];
+    [self.menu addSubview:battery];
+
+    [root addSubview:self.menu];
+    [self performSelector:@selector(hideMenu) withObject:nil afterDelay:HSMPref(@"hideDelay", 4)];
+}
+
+- (void)toggleTiles {
+    if (self.tiles) {
+        [self.tiles removeFromSuperview];
+        self.tiles = nil;
+        return;
+    }
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideMenu) object:nil];
+    [self performSelector:@selector(hideMenu) withObject:nil afterDelay:8];
+    self.tiles = [[UIView alloc] initWithFrame:CGRectMake(CGRectGetMinX(self.menu.frame), 52, 420, 96)];
+    self.tiles.backgroundColor = self.menu.backgroundColor;
+    self.tiles.layer.cornerRadius = 16;
+    NSArray *titles = @[@"Left", @"Right", @"Top L", @"Top R", @"Bottom L", @"Bottom R", @"Fill", @"Centre"];
+    for (NSInteger i = 0; i < 8; i++) {
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.frame = CGRectMake(10 + (i % 4) * 100, 6 + (i / 4) * 44, 100, 40);
+        button.tintColor = [UIColor whiteColor];
+        button.tag = i;
+        [button setTitle:titles[i] forState:UIControlStateNormal];
+        [button addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.tiles addSubview:button];
+    }
+    [self.window.rootViewController.view addSubview:self.tiles];
+}
+
+- (void)hideMenu {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideMenu) object:nil];
+    [self.menu removeFromSuperview];
+    [self.tiles removeFromSuperview];
+    self.menu = nil;
+    self.tiles = nil;
+}
+
+- (void)tileTapped:(UIButton *)sender {
+    CGRect f = [self tileFrame:sender.tag];
+    [self hideMenu];
+    NSString *front = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
+    HSMApp *item = self.active;
+    if (front) {
+        [self openBundle:front goHome:YES frame:f];
+    } else if (item) {
+        [self restoreItem:item];
+        [self layout:item frame:f];
+        [item applySize];
+        [self raise:item];
+    }
 }
 
 - (UIButton *)barButton:(NSString *)title x:(CGFloat)x action:(SEL)action {
@@ -484,6 +719,10 @@ static NSString *HSMSignature(NSArray *layers) {
 
 - (void)raise:(HSMApp *)item {
     UIView *root = self.window.rootViewController.view;
+    self.active = item;
+    if (HSMPref(@"mode", 0) > 1) {
+        for (HSMApp *other in self.apps) if (other != item) [self minimize:other];
+    }
     [root bringSubviewToFront:item.card];
     for (HSMApp *other in self.apps) [root bringSubviewToFront:other.keyboard];
 }
@@ -522,8 +761,11 @@ static NSString *HSMSignature(NSArray *layers) {
 }
 
 - (void)minimizeTapped:(UIButton *)sender {
-    HSMApp *item = [self appForView:sender];
-    if (!item) return;
+    [self minimize:[self appForView:sender]];
+}
+
+- (void)minimize:(HSMApp *)item {
+    if (!item || item.minimized) return;
     item.startFrame = item.card.frame;
     item.minimized = YES;
     item.keyboard.hidden = YES;
@@ -534,7 +776,9 @@ static NSString *HSMSignature(NSArray *layers) {
 }
 
 - (void)restore:(UITapGestureRecognizer *)tap {
-    [self restoreItem:[self appForView:tap.view]];
+    HSMApp *item = [self appForView:tap.view];
+    [self restoreItem:item];
+    if (item) [self raise:item];
 }
 
 - (void)restoreItem:(HSMApp *)item {
@@ -543,7 +787,6 @@ static NSString *HSMSignature(NSArray *layers) {
     item.keyboard.hidden = NO;
     [item.cover removeFromSuperview];
     item.cover = nil;
-    [self raise:item];
     [UIView animateWithDuration:0.25 animations:^{
         item.card.transform = CGAffineTransformIdentity;
         item.card.frame = item.startFrame;
@@ -564,6 +807,17 @@ static NSString *HSMSignature(NSArray *layers) {
     f.origin.x = MAX(0, MIN(f.origin.x, limit.width - f.size.width));
     f.origin.y = MAX(0, MIN(f.origin.y, limit.height - f.size.height));
     item.card.frame = f;
+    if (pan.state == UIGestureRecognizerStateEnded) {
+        CGPoint p = [pan locationInView:item.card.superview];
+        BOOL left = p.x < 30, right = p.x > limit.width - 30, up = p.y < 90, down = p.y > limit.height - 90;
+        NSInteger tile = -1;
+        if (left) tile = up ? 2 : (down ? 4 : 0);
+        else if (right) tile = up ? 3 : (down ? 5 : 1);
+        if (tile >= 0) {
+            [self layout:item frame:[self tileFrame:tile]];
+            [item applySize];
+        }
+    }
 }
 
 // Stretch while dragging, re-layout on release
@@ -579,9 +833,7 @@ static NSString *HSMSignature(NSArray *layers) {
     CGSize limit = item.card.superview.bounds.size;
     f.size.width = MAX(320, MIN(f.size.width + t.x, limit.width - f.origin.x));
     f.size.height = MAX(240, MIN(f.size.height + t.y, limit.height - f.origin.y));
-    item.card.frame = f;
-    item.content.frame = CGRectMake(0, HSMBar, f.size.width, f.size.height - HSMBar);
-    item.handle.frame = CGRectMake(f.size.width - 36, f.size.height - 36, 36, 36);
+    [self layout:item frame:f];
     CGSize now = item.content.bounds.size;
     for (UIView *view in item.content.subviews) {
         CGSize old = view.bounds.size;
@@ -606,6 +858,7 @@ static NSString *HSMSignature(NSArray *layers) {
 // Window mode, giving apps back, and re-applying settings that iPadOS has reset
 - (void)tick {
     NSString *front = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
+    self.corner.hidden = !(HSMPref(@"mode", 0) > 0 && front && ![self itemFor:front]);
     for (HSMApp *item in self.apps) {
         if (!item.ready) continue;
         if (![[item.scene settings] isForeground]
@@ -617,7 +870,7 @@ static NSString *HSMSignature(NSArray *layers) {
         self.pendingFront = nil;
         return;
     }
-    BOOL windowMode = HSMPref(@"openInWindow", 0) > 0;
+    BOOL windowMode = HSMPref(@"mode", 0) > 0;
     for (HSMApp *item in [self.apps copy]) {
         if (!item.ready || ![item.bundleID isEqualToString:front]) continue;
         if (windowMode) {
@@ -635,7 +888,7 @@ static NSString *HSMSignature(NSArray *layers) {
         if ([front isEqualToString:self.pendingFront]) {
             self.lastFront = front;
             self.pendingFront = nil;
-            [self openFrontApp];
+            [self openBundle:front goHome:YES frame:CGRectZero];
         } else {
             self.pendingFront = front;
         }
@@ -646,8 +899,31 @@ static NSString *HSMSignature(NSArray *layers) {
 
 @end
 
+static void (*HSMOriginalActivate)(id, SEL, void *, void *, void *, void *, void *);
+
+static void HSMActivate(id self, SEL _cmd, void *app, void *icon, void *location, void *settings, void *actions) {
+    id application = (__bridge id)app;
+    NSString *bundleID = [application respondsToSelector:@selector(bundleIdentifier)] ? [application bundleIdentifier] : nil;
+    HSMLog([NSString stringWithFormat:@"icon tap %@", bundleID]);
+    if ([[HSMController shared] interceptLaunch:bundleID]) return;
+    HSMOriginalActivate(self, _cmd, app, icon, location, settings, actions);
+}
+
+static void HSMHookIconTap(void) {
+    SEL sel = NSSelectorFromString(@"activateApplication:fromIcon:location:activationSettings:actions:");
+    Method method = class_getInstanceMethod(NSClassFromString(@"SBUIController"), sel);
+    if (!method || method_getNumberOfArguments(method) != 7) {
+        HSMLog(@"icon tap hook unavailable");
+        return;
+    }
+    HSMOriginalActivate = (void (*)(id, SEL, void *, void *, void *, void *, void *))method_getImplementation(method);
+    method_setImplementation(method, (IMP)HSMActivate);
+    HSMLog(@"icon tap hook installed");
+}
+
 __attribute__((constructor)) static void HSMStart(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [[HSMController shared] install];
+        HSMHookIconTap();
     });
 }

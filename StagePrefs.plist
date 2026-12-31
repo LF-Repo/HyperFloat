@@ -15,19 +15,29 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Window mode</string>
+			<string>Mode</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
+			<string>PSSegmentCell</string>
 			<key>default</key>
-			<false/>
+			<integer>0</integer>
 			<key>defaults</key>
 			<string>com.stageproto.prefs</string>
 			<key>key</key>
-			<string>openInWindow</string>
-			<key>label</key>
-			<string>Open apps in a window</string>
+			<string>mode</string>
+			<key>validTitles</key>
+			<array>
+				<string>Full Screen</string>
+				<string>Windowed</string>
+				<string>Stage Manager</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+			</array>
 		</dict>
 		<dict>
 			<key>cell</key>
