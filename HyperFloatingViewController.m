@@ -6,7 +6,7 @@
 #import <signal.h>
 
 // ============================================================================
-// 精确弧形带底角触控视图（用加粗圆弧 CGPath 同时驱动 pointInside 命中与半透明红框渲染，彻底告别正方形热区）
+// Curved corner touch view (one thick arc path drives both hit testing and the red debug overlay)
 // ============================================================================
 @interface HFCornerArcTouchView : UIView {
     CGPathRef _strokedHitPath;
@@ -29,8 +29,8 @@
         self.userInteractionEnabled = YES;
         self.hidden = YES;
         _shapeLayer = [CAShapeLayer layer];
-        // 必须初始即设为 0.01 透明色（不能是默认纯黑，也不能是 clearColor/hidden=YES）：
-        // 既避免首次展开时隐式动画闪出黑块，又保证 BackBoardd 在多小窗叠加且白弧隐藏后仍能稳定命中顶层 UIWindow
+        // Must start as 0.01 alpha (not default black, clearColor or hidden):
+        // avoids a black flash on first expand and keeps the top window hittable when the white arcs are hidden
         _shapeLayer.fillColor = [UIColor colorWithWhite:0.0 alpha:0.01].CGColor;
         _shapeLayer.strokeColor = [UIColor clearColor].CGColor;
         _shapeLayer.lineWidth = 0.0;
@@ -58,7 +58,7 @@
     CGFloat rMid = (rInner + rOuter) * 0.5;
     CGFloat bandWidth = MAX(4.0, rOuter - rInner);
 
-    // 视图以窗口底角圆弧圆心为中心，边长完整包住加粗后的弧形带与圆头
+    // The view is centred on the corner radius centre and large enough to hold the thick arc and its caps
     CGFloat halfExtent = rOuter + bandWidth * 0.5 + 4.0;
     CGPoint centerInWrapper = isLeft
         ? CGPointMake(cornerRadius, windowSize.height - cornerRadius)
@@ -109,8 +109,8 @@
 @end
 
 // ============================================================================
-// 全屏输入法宿主容器（1:1 全屏尺寸渲染键盘图层，UIKit hitTest 透传，
-// 实际键盘按键触摸由 BackBoardd 通过 CALayerHost 直接路由至输入法进程，不阻塞上方小窗与底层 App）
+// Full-screen keyboard host (hit testing passes through;
+// key touches are routed by BackBoardd through CALayerHost to the keyboard process)
 // ============================================================================
 @interface HFFullscreenKeyboardContainerView : UIView
 @end
@@ -253,14 +253,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 }
 
 - (UIEdgeInsets)_safeMarginsForViewportSize:(CGSize)vpSize {
-    if (vpSize.width > vpSize.height) {
-        // 横屏四边统一 12pt，与左右边缘完全对齐
-        return UIEdgeInsetsMake(12.0, 12.0, 12.0, 12.0);
-    }
-    return UIEdgeInsetsMake(54.0, 12.0, 45.0, 12.0);
+    BOOL landscape = vpSize.width > vpSize.height;
+    return UIEdgeInsetsMake(HFTopSafe(landscape), 12.0, HFBottomSafe(landscape), 12.0);
 }
 
-// 按屏幕可移动安全区内的相对比例 (rx, ry) 将矩形从旧视口映射到新视口，确保竖->横->竖可逆一致
+// Map a rect between viewports by its relative position in the safe area, so rotating back is reversible
 - (CGRect)_mapRect:(CGRect)oldRect
       fromViewport:(CGSize)oldSize
         toViewport:(CGSize)newSize
@@ -328,12 +325,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     CGFloat screenW = vp.size.width;
     CGFloat screenH = vp.size.height;
     BOOL isViewportLandscape = (screenW > screenH);
-    CGFloat topSafe = isViewportLandscape ? 12.0 : 54.0;
-    CGFloat bottomSafe = isViewportLandscape ? 12.0 : 45.0;
+    CGFloat topSafe = HFTopSafe(isViewportLandscape);
+    CGFloat bottomSafe = HFBottomSafe(isViewportLandscape);
     CGRect logical = [self hyperLogicalScreenBounds];
     CGFloat portraitAspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
 
-    // 同步更新迷你窗与大窗尺寸为目标方向比例
+    // Update mini and expanded sizes to the new orientation's proportions
     CGFloat miniW, miniH;
     if (toLandscape) {
         CGFloat maxAvailW = screenW - 24.0;
@@ -361,10 +358,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     CGFloat expW, expH;
     if (toLandscape) {
-        expW = isViewportLandscape ? MIN(screenW * 0.52, 420.0) : (screenW * 0.86);
+        expW = isViewportLandscape ? MIN(screenW * 0.52, MAX(420.0, screenH * 0.65)) : (screenW * 0.86);
         expH = MIN(expW / portraitAspect, screenH - topSafe - bottomSafe);
     } else if (isViewportLandscape) {
-        expH = MIN(screenH - topSafe - bottomSafe, 320.0);
+        expH = MIN(screenH - topSafe - bottomSafe, MAX(320.0, screenH * 0.75));
         expW = expH / portraitAspect;
     } else {
         expW = screenW * 0.70;
@@ -402,7 +399,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
-- (BOOL)shouldAutorotate { return YES; }
+// The window is rotated manually; letting UIKit autorotate it too would turn it twice.
+- (BOOL)shouldAutorotate { return NO; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
 
 - (void)handleOrientationChange {
@@ -453,7 +451,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
     CGSize targetMiniSize = CGSizeMake(miniW, miniH);
 
-    // 迷你小窗：按屏幕相对比例 (rx, ry) 映射位置
+    // Mini window: map the position by relative (rx, ry)
     CGRect srcMini = (_currentState == HyperFloatingStateMini) ? self.windowWrapperView.frame : self.miniFrame;
     CGRect mappedMini = viewportChanged
         ? [self _mapRect:srcMini fromViewport:oldSize toViewport:newSize newRectSize:targetMiniSize]
@@ -462,7 +460,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                      miniW, miniH);
     self.miniFrame = mappedMini;
 
-    // 大窗：先确保尺寸适合新视口安全区，再按屏幕相对比例 (rx, ry) 映射位置
+    // Expanded window: fit the size into the new safe area, then map the position by (rx, ry)
     CGRect srcExp = (_currentState == HyperFloatingStateExpanded) ? self.windowWrapperView.frame : self.expandedFrame;
     CGSize targetExpSize = srcExp.size;
     CGFloat maxExpW = screenW - leftSafe - rightSafe;
@@ -471,10 +469,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         targetExpSize.width > maxExpW || targetExpSize.height > maxExpH) {
         CGFloat expW, expH;
         if (isAppLandscape) {
-            expW = isViewportLandscape ? MIN(screenW * 0.52, 420.0) : (screenW * 0.86);
+            expW = isViewportLandscape ? MIN(screenW * 0.52, MAX(420.0, screenH * 0.65)) : (screenW * 0.86);
             expH = MIN(expW / portraitAspect, maxExpH);
         } else if (isViewportLandscape) {
-            expH = MIN(maxExpH, 320.0);
+            expH = MIN(maxExpH, MAX(320.0, screenH * 0.75));
             expW = expH / portraitAspect;
         } else {
             expW = screenW * 0.70;
@@ -515,6 +513,63 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self syncSceneFrame];
 }
 
+// iPad only: make the hosted app (and therefore its keyboard) follow the device.
+- (void)syncHostedSceneToDeviceOrientation {
+    if ([UIDevice currentDevice].userInterfaceIdiom != UIUserInterfaceIdiomPad) return;
+    if (_currentState != HyperFloatingStateExpanded && _currentState != HyperFloatingStateMini) return;
+    FBScene *scene = self.hostedFBScene;
+    UIInterfaceOrientation target = self.hyperInterfaceOrientation;
+    if (!scene || (NSInteger)target < 1 || (NSInteger)target > 4) return;
+    if ([scene respondsToSelector:@selector(isValid)] && ![scene isValid]) return;
+    if ([self hostedSceneInterfaceOrientation] == target) return;
+    @try {
+        id cs = [scene clientSettings];
+        if ([cs respondsToSelector:@selector(supportedInterfaceOrientations)]) {
+            UIInterfaceOrientationMask mask = [cs supportedInterfaceOrientations];
+            if (mask != 0 && !(mask & (1UL << target))) return;
+        }
+        [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+            if ([settings respondsToSelector:@selector(setInterfaceOrientation:)]) {
+                settings.interfaceOrientation = target;
+            }
+        }];
+    } @catch (NSException *e) {
+        HFLog(@"syncHostedSceneToDeviceOrientation exception: %@", e);
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || s.hostedFBScene != scene) return;
+        [s handleHostedSceneOrientationChanged:[s hostedSceneInterfaceOrientation]];
+    });
+}
+
+// Keyboard stays outside the floating window. Its layer is already rotated for the device,
+// inside a portrait-sized screen buffer, so the window's own rotation has to be cancelled.
+- (void)_layoutFullscreenKeyboard {
+    UIView *container = self.fullscreenKeyboardContainer;
+    if (!container || container.hidden) return;
+    container.frame = self.view.bounds;
+    CGSize screen = [self hyperLogicalScreenBounds].size; // short x long
+    CGFloat angle = 0.0;
+    switch ([self hostedSceneInterfaceOrientation]) {
+        case UIInterfaceOrientationLandscapeRight:     angle = -M_PI_2; break;
+        case UIInterfaceOrientationLandscapeLeft:      angle = M_PI_2;  break;
+        case UIInterfaceOrientationPortraitUpsideDown: angle = M_PI;    break;
+        default: break;
+    }
+    CGPoint middle = CGPointMake(CGRectGetMidX(container.bounds), CGRectGetMidY(container.bounds));
+    for (UIView *kbd in container.subviews) {
+        kbd.autoresizingMask = UIViewAutoresizingNone;
+        kbd.transform = CGAffineTransformIdentity;
+        kbd.bounds = CGRectMake(0.0, 0.0, screen.width, screen.height);
+        kbd.center = middle;
+        kbd.transform = CGAffineTransformMakeRotation(angle);
+        for (UIView *inner in kbd.subviews) inner.frame = kbd.bounds;
+    }
+}
+
 - (void)_clearFullscreenKeyboardViews {
     for (UIView *sub in self.fullscreenKeyboardContainer.subviews) {
         [sub removeFromSuperview];
@@ -530,10 +585,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     if (shouldShow) {
         self.fullscreenKeyboardContainer.frame = self.view.bounds;
         [self.view bringSubviewToFront:self.fullscreenKeyboardContainer];
+        [self _layoutFullscreenKeyboard];
     }
 }
 
-#pragma mark - RunningBoard 前台可见性与焦点断言（恢复小窗内官方及第三方输入法触感震动）
+// #pragma mark - RunningBoard foreground and focus assertions (restores keyboard haptics in the window)
 
 - (void)_invalidateAssertionList:(NSArray *)assertions {
     for (id assertion in assertions) {
@@ -591,9 +647,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         }
     };
 
-    // 1. 声明 Visibility，使 runningboardd / mediaserverd 识别该进程处于可见态
+    // 1. Declare visibility so runningboardd / mediaserverd treat the process as visible
     tryOne(@"Visibility", @"Visibility");
-    // 2. 按优先级赋予前台焦点角色（UserInteractiveFocal），供 CoreHaptics / HapticServer 放行触感反馈
+    // 2. Give a foreground focus role (UserInteractiveFocal) so CoreHaptics allows haptic feedback
     for (NSString *attrName in @[@"Workspace-ForegroundFocal", @"Workspace-Foreground", @"Bootstrap-Foreground"]) {
         if (tryOne(attrName, @"Focal")) {
             break;
@@ -745,11 +801,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 }
 
 /**
- * 统一更新 4 个真实触控热区视图（它们本身既是实际接管手势的 View，开启红框时也直接染红，100% 物理一致）
+ * Update the 4 touch zone views (they both receive the gestures and show the red overlay)
  */
 - (void)_updateTouchZonesForSize:(CGSize)sz expanded:(BOOL)expanded {
     BOOL expandedActive = (expanded && sz.width > 10.0 && sz.height > 10.0);
-    // 顶部横条仅在药丸未展开时激活；底部三控（底条与左右底角）即使药丸展开也常驻最上层，保证随时一拖即响应
+    // The top zone is active only while the pill is closed; the bottom three always stay on top
     _topTouchOverlay.hidden = (!expandedActive || _isPillVisible);
     _bottomTouchOverlay.hidden = !expandedActive;
     _bottomLeftCornerOverlay.hidden = !expandedActive;
@@ -777,7 +833,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self _styleTouchZoneView:_topTouchOverlay];
     [self _styleTouchZoneView:_bottomTouchOverlay];
 
-    // 左右底角使用与外观弧线同形状的加粗弧形带（非正方形），同时驱动真实触控与红框显示
+    // Corners use the same thick arc shape as the visible arcs, for both touch and debug overlay
     [(HFCornerArcTouchView *)_bottomLeftCornerOverlay configureForIsLeft:YES
                                                               windowSize:sz
                                                             cornerRadius:28.0
@@ -802,7 +858,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     self.shellOutlineView.layer.cornerRadius = radius + 3.5;
 }
 
-#pragma mark - 生命周期与视图搭建
+// #pragma mark - Lifecycle and view setup
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -810,25 +866,26 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
     CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
-    CGFloat aspect = (screenW > 0) ? (screenH / screenW) : 2.16;
+    CGSize portrait = [self hyperLogicalScreenBounds].size;
+    CGFloat aspect = (portrait.width > 0) ? (portrait.height / portrait.width) : 2.16;
 
-    // 小窗初始尺寸：宽度取自设置，高度按屏幕纵横比计算，默认停靠右上角
+    // Initial mini size: width from settings, height from screen aspect, placed top right
     CGFloat miniW = g_miniWindowWidth;
     CGFloat miniH = MIN(miniW * aspect, screenH - 90.0);
     self.miniFrame = CGRectMake(screenW - miniW - 12.0, 70.0, miniW, miniH);
 
-    // 大窗初始尺寸：屏幕宽度 70%（对照小米实测截图比例），居中显示
+    // Initial expanded size: 70% of screen width, centred
     CGFloat expW = screenW * 0.70;
     CGFloat expH = expW * aspect;
     self.expandedFrame = CGRectMake((screenW - expW) * 0.5, (screenH - expH) * 0.5, expW, expH);
 
-    // 父容器包装视图：同时承载半透明 PP 手机壳白边与悬浮毛玻璃本体，保证所有位移动画与拖拽 100% 物理绑定、绝不残留错位
+    // Wrapper view: holds the outline and the blurred body so they always move together
     _windowWrapperView = [[UIView alloc] initWithFrame:self.miniFrame];
     _windowWrapperView.backgroundColor = [UIColor clearColor];
     _windowWrapperView.clipsToBounds = NO;
     [self.view addSubview:_windowWrapperView];
 
-    // 挂起态半透明 PP 手机壳质感白色轮廓框（作为父容器底层子视图，外扩 3.5pt 并随父容器自动缩放）
+    // Translucent white outline for the docking state (3.5pt larger, resizes with the parent)
     _shellOutlineView = [[UIView alloc] initWithFrame:CGRectInset(_windowWrapperView.bounds, -3.5, -3.5)];
     _shellOutlineView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _shellOutlineView.userInteractionEnabled = NO;
@@ -843,7 +900,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _shellOutlineView.alpha = 0.0;
     [_windowWrapperView addSubview:_shellOutlineView];
 
-    // 毛玻璃悬浮容器（UIBlurEffectStyleSystemUltraThinMaterial = 18）
+    // Blurred floating container (UIBlurEffectStyleSystemUltraThinMaterial = 18)
     UIBlurEffect *blur = g_blurBackgroundEnabled ? [UIBlurEffect effectWithStyle:(UIBlurEffectStyle)18] : nil;
     _containerBlurView = [[UIVisualEffectView alloc] initWithEffect:blur];
     if (!g_blurBackgroundEnabled) {
@@ -858,20 +915,20 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _containerBlurView.layer.shadowOffset = CGSizeMake(0.0, 10.0);
     [_windowWrapperView addSubview:_containerBlurView];
 
-    // App Scene 承载视图
+    // View that hosts the app scene
     _contentView = [[UIView alloc] initWithFrame:_containerBlurView.bounds];
     _contentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _contentView.clipsToBounds = YES;
     [_containerBlurView.contentView addSubview:_contentView];
 
-    // 极低透明度的点击拦截层（用于小窗/贴边态拦截触摸，防止误触 App 内部）
+    // Nearly transparent layer that blocks touches in mini / docked states
     UIColor *touchHitColor = [UIColor colorWithWhite:0.0 alpha:0.01];
     _touchBlockerView = [[UIView alloc] initWithFrame:_containerBlurView.bounds];
     _touchBlockerView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _touchBlockerView.backgroundColor = touchHitColor;
     [_containerBlurView.contentView addSubview:_touchBlockerView];
 
-    // 大窗 4 个真实触控热区视图（左右底角为精确弧形带，顶部与底部横条为窄条，与红框完全合一）
+    // The 4 touch zones of the expanded window (curved corners, narrow top and bottom bars)
     _topTouchOverlay = [self _makeRealTouchZoneView];
     _bottomTouchOverlay = [self _makeRealTouchZoneView];
     _bottomLeftCornerOverlay = [[HFCornerArcTouchView alloc] initWithFrame:CGRectZero];
@@ -881,19 +938,19 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [_windowWrapperView addSubview:_bottomLeftCornerOverlay];
     [_windowWrapperView addSubview:_bottomRightCornerOverlay];
 
-    // 顶部居中横条（纯中性灰胶囊，无白边，黑底白底均自然清晰）
+    // Top centre handle (neutral grey, readable on light and dark)
     _headerHandleBar = [[UIView alloc] initWithFrame:CGRectMake((self.expandedFrame.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0)];
     _headerHandleBar.layer.cornerRadius = 2.5;
     [_containerBlurView.contentView addSubview:_headerHandleBar];
 
-    // 底部居中横条（小米风格常驻显示：下拉直接全屏，慢拖至顶角挂起，快甩关闭；无白边）
+    // Bottom centre handle (pull down for full screen, slow drag to dock, fast flick to close)
     _bottomHandleBar = [[UIView alloc] initWithFrame:CGRectMake((self.expandedFrame.size.width - 56.0) * 0.5, self.expandedFrame.size.height - 9.0, 56.0, 4.5)];
     _bottomHandleBar.layer.cornerRadius = 2.25;
     _bottomHandleBar.alpha = 0.0;
     _bottomHandleBar.transform = CGAffineTransformMakeScale(0.35, 1.0);
     [_containerBlurView.contentView addSubview:_bottomHandleBar];
 
-    // 底部左右圆弧缩放手柄（小米风格外侧弧线，紧贴窗口底部左右圆角；仅大窗态显示）
+    // Bottom corner resize arcs (expanded only)
     _bottomLeftArcView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 44.0, 44.0)];
     _bottomLeftArcView.userInteractionEnabled = NO;
     _bottomLeftArcView.backgroundColor = [UIColor clearColor];
@@ -906,7 +963,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _bottomLeftArcLayer.shadowOpacity = 0.4f;
     _bottomLeftArcLayer.shadowRadius = 3.0;
     _bottomLeftArcLayer.shadowOffset = CGSizeMake(0.0, 1.0);
-    // 左下角圆弧（圆心在右上角 (36, 8)，半径 31，从 105° 到 165°）
+    // Bottom left arc (centre at (36, 8), radius 31, from 105 to 165 degrees)
     UIBezierPath *leftArcPath = [UIBezierPath bezierPathWithArcCenter:CGPointMake(36.0, 8.0)
                                                                radius:31.0
                                                            startAngle:(105.0 * M_PI / 180.0)
@@ -928,7 +985,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _bottomRightArcLayer.shadowOpacity = 0.4f;
     _bottomRightArcLayer.shadowRadius = 3.0;
     _bottomRightArcLayer.shadowOffset = CGSizeMake(0.0, 1.0);
-    // 右下角圆弧（圆心在左上角 (8, 8)，半径 31，从 15° 到 75°）
+    // Bottom right arc (centre at (8, 8), radius 31, from 15 to 75 degrees)
     UIBezierPath *rightArcPath = [UIBezierPath bezierPathWithArcCenter:CGPointMake(8.0, 8.0)
                                                                 radius:31.0
                                                             startAngle:(15.0 * M_PI / 180.0)
@@ -938,7 +995,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [_bottomRightArcView.layer addSublayer:_bottomRightArcLayer];
     [self.view addSubview:_bottomRightArcView];
 
-    // 全屏大尺寸输入法宿主容器（默认关闭「输入法在小窗内显示」时，以 1:1 全屏尺寸置顶承载键盘图层）
+    // Full-screen keyboard host (used when "keyboard inside window" is off, which is the default)
     _fullscreenKeyboardContainer = [[HFFullscreenKeyboardContainerView alloc] initWithFrame:self.view.bounds];
     _fullscreenKeyboardContainer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _fullscreenKeyboardContainer.backgroundColor = [UIColor clearColor];
@@ -948,32 +1005,32 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     _actionHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
 
-    // App 图标视图（用于启动遮罩以及贴边收起时的图标显示）
+    // App icon view (launch cover and docked icon)
     _appIconView = [[UIImageView alloc] initWithFrame:CGRectMake(0.0, 0.0, 48.0, 48.0)];
     _appIconView.contentMode = UIViewContentModeScaleAspectFit;
     _appIconView.clipsToBounds = YES;
     _appIconView.alpha = 0.0;
     [_containerBlurView.contentView addSubview:_appIconView];
 
-    // 长按微缩放反馈手势
+    // Long press scale feedback
     _longPressGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLongPress:)];
     _longPressGesture.minimumPressDuration = 0.15;
     _longPressGesture.delegate = self;
     [self.view addGestureRecognizer:_longPressGesture];
 
-    // 点击手势（小窗/贴边点击放大，大窗顶部点击呼出/收起胶囊）
+    // Tap (mini / docked: enlarge; expanded: show or hide the pill at the top)
     _tapGesture = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap:)];
     _tapGesture.delegate = self;
     _tapGesture.cancelsTouchesInView = YES;
     [self.view addGestureRecognizer:_tapGesture];
 
-    // 拖动手势（移动小窗/大窗、甩向角落变小窗、拖至侧边收起、上甩关闭）
+    // Pan (move, shrink, dock to the side, flick up to close)
     _panGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
     _panGesture.delegate = self;
     _panGesture.cancelsTouchesInView = YES;
     [self.view addGestureRecognizer:_panGesture];
 
-    // 大窗左右两侧 16pt 拖动热区
+    // 16pt drag zones on both sides of the expanded window
     _leftDragEdge = [[UIView alloc] init];
     _leftDragEdge.backgroundColor = touchHitColor;
     [_containerBlurView.contentView addSubview:_leftDragEdge];
@@ -982,14 +1039,14 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _rightDragEdge.backgroundColor = touchHitColor;
     [_containerBlurView.contentView addSubview:_rightDragEdge];
 
-    // 胶囊展开时的全小窗点击收回遮罩（展开时拦截小窗内任意位置点击，直接收回胶囊而不误触 App）
+    // Overlay that closes the pill on any tap inside the window without touching the app
     _pillDismissOverlay = [[UIView alloc] initWithFrame:_containerBlurView.bounds];
     _pillDismissOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _pillDismissOverlay.backgroundColor = touchHitColor;
     _pillDismissOverlay.hidden = YES;
     [_containerBlurView.contentView addSubview:_pillDismissOverlay];
 
-    // 顶部悬浮小胶囊操作栏（采用毛玻璃 + 细描边 + 阴影，确保纯白/纯黑背景下都清晰可辨）
+    // Top pill action bar (blur, thin border and shadow so it reads on any background)
     _pillContainer = [[UIView alloc] initWithFrame:CGRectZero];
     _pillContainer.layer.cornerRadius = 18.0;
     _pillContainer.layer.masksToBounds = NO;
@@ -1010,11 +1067,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _pillBlurView.layer.borderWidth = 0.5;
     [_pillContainer addSubview:_pillBlurView];
 
-    _pillDockBtn       = [self _makePillButtonWithSymbol:@"arrow.left.and.right" action:@selector(_pillDockTapped:)      label:@"靠边"];
-    _pillMiniBtn       = [self _makePillButtonWithSymbol:@"arrow.down"           action:@selector(_pillMiniTapped:)      label:@"小窗"];
-    _pillDismissBtn    = [self _makePillButtonWithSymbol:@"chevron.up"           action:@selector(_pillDismissTapped:)   label:@"收起"];
-    _pillCloseOnlyBtn  = [self _makePillButtonWithSymbol:@"xmark"                action:@selector(_pillCloseOnlyTapped:) label:@"关闭"];
-    _pillFullscreenBtn = [self _makePillButtonWithSymbol:@"arrow.up.left.and.arrow.down.right" action:@selector(_pillCloseTapped:) label:@"全屏"];
+    _pillDockBtn       = [self _makePillButtonWithSymbol:@"arrow.left.and.right" action:@selector(_pillDockTapped:)      label:@"Dock"];
+    _pillMiniBtn       = [self _makePillButtonWithSymbol:@"arrow.down"           action:@selector(_pillMiniTapped:)      label:@"Mini"];
+    _pillDismissBtn    = [self _makePillButtonWithSymbol:@"chevron.up"           action:@selector(_pillDismissTapped:)   label:@"Hide"];
+    _pillCloseOnlyBtn  = [self _makePillButtonWithSymbol:@"xmark"                action:@selector(_pillCloseOnlyTapped:) label:@"Close"];
+    _pillFullscreenBtn = [self _makePillButtonWithSymbol:@"arrow.up.left.and.arrow.down.right" action:@selector(_pillCloseTapped:) label:@"Full screen"];
 
     _pillStackView = [[UIStackView alloc] initWithArrangedSubviews:@[
         _pillDockBtn, _pillMiniBtn, _pillDismissBtn, _pillCloseOnlyBtn, _pillFullscreenBtn
@@ -1053,12 +1110,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self syncSceneFrame];
 }
 
-#pragma mark - 手势代理（控制大窗热区，避免拦截 App 内部正常点击）
+// #pragma mark - Gesture delegate (limit expanded-window zones so app taps are not intercepted)
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
     CGPoint ptInSelf = [touch locationInView:self.view];
 
-    // 非大窗态（小窗/贴边态）整个容器都响应点击、长按与拖动
+    // In mini / docked states the whole container takes tap, long press and drag
     if (_currentState != HyperFloatingStateExpanded) {
         CGRect hitArea = CGRectInset(self.windowWrapperView.frame, -24.0, -24.0);
         if (!CGRectContainsPoint(hitArea, ptInSelf)) {
@@ -1077,12 +1134,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             CGPoint pt = [touch locationInView:self.windowWrapperView];
             return CGRectContainsPoint(self.windowWrapperView.bounds, pt) && !CGRectContainsPoint(_pillContainer.frame, pt);
         }
-        // 大窗态仅顶部横条真实热区视图响应点击呼出胶囊
+        // When expanded, only the top zone opens the pill
         return (v == _topTouchOverlay);
     }
 
     if (gestureRecognizer == _panGesture) {
-        // 底部三控优先于小药丸：即使药丸正在展开，触碰左下角/右下角/底条时立即收起药丸并直接跟手拖动
+        // The bottom controls win over the pill: touching them closes it and starts the drag
         _panTouchDownInView = ptInSelf;
         if (v == _bottomLeftCornerOverlay) {
             if (_isPillVisible) [self hidePillForBottomInteraction];
@@ -1123,14 +1180,14 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     return YES;
 }
 
-#pragma mark - 边框深浅色适配
+// #pragma mark - Light / dark border colour
 
 - (UIColor *)adaptiveBorderColor {
     BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     return [UIColor colorWithWhite:(isDark ? 0.0 : 1.0) alpha:0.45];
 }
 
-#pragma mark - LayerManager KVO（监听键盘弹出/图层变化，实时重建 LayerHostView）
+// #pragma mark - LayerManager KVO (rebuild layer hosts when the keyboard or layers change)
 
 - (void)startObservingLayerManager:(id)layerManager {
     [self stopObservingLayerManager];
@@ -1163,19 +1220,33 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             });
             return;
         }
-        // 当 Scene 的 layers 发生变化（例如输入法键盘弹出/收起、外部图层变化）时重新拉取 LayerHostView
-        if (self.hostedFBScene && self.hostedView && !self.isPresenterFallback) {
-            NSArray<UIView *> *kbdViews = nil;
-            BOOL hasKbd = NO;
-            UIView *newHostView = [self fetchHostViewFromScene:self.hostedFBScene keyboardHostViews:&kbdViews hasKeyboardLayer:&hasKbd];
-            if (newHostView && newHostView.subviews.count > 0) {
-                [self injectHostView:newHostView keyboardHostViews:kbdViews hasKeyboardLayer:hasKbd isPresenter:NO];
-            }
-        }
+        // Coalesce bursts of notifications into one refresh
+        if (self.layerRefreshPending) return;
+        self.layerRefreshPending = YES;
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf _refreshHostViewForLayerChange];
+        });
     }
 }
 
-#pragma mark - 自然 FBScene 激活与图层提取（PullOver-X 键盘与图层托管核心）
+// Re-fetch the layer hosts only when the layers really changed (keyboard shown or hidden, external layers)
+- (void)_refreshHostViewForLayerChange {
+    self.layerRefreshPending = NO;
+    if (!self.hostedFBScene || !self.hostedView || self.isPresenterFallback) return;
+
+    NSString *signature = [self _signatureForLayers:[self _layersForScene:self.hostedFBScene]];
+    if ([signature isEqualToString:self.hostedLayerSignature]) return;
+
+    NSArray<UIView *> *kbdViews = nil;
+    BOOL hasKbd = NO;
+    UIView *newHostView = [self fetchHostViewFromScene:self.hostedFBScene keyboardHostViews:&kbdViews hasKeyboardLayer:&hasKbd];
+    if (newHostView && newHostView.subviews.count > 0) {
+        [self injectHostView:newHostView keyboardHostViews:kbdViews hasKeyboardLayer:hasKbd isPresenter:NO];
+    }
+}
+
+// #pragma mark - Activate the natural FBScene and extract layers (core of hosting and keyboard)
 
 - (void)ensureSceneActive:(FBScene *)scene {
     if (!scene) return;
@@ -1217,23 +1288,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
-/**
- * 从自然 FBScene 提取所有渲染图层并构建托管视图：
- * - 键盘图层（isKeyboardLayer / isKeyboardProxyLayer / Keyboard externalSceneID）：
- *   - 开启「输入法在小窗内显示」时，放入小窗 container 内随小窗等比缩放显示；
- *   - 关闭（默认）时，分离至 outKeyboardViews，由全屏 1:1 容器承载大尺寸系统输入法；
- * - 外部 Scene 图层（externalSceneID != nil）：使用 _UIExternalSceneLayerHostView(initWithSceneLayer:parentScene:)；
- * - 普通上下文图层：使用 _UIContextLayerHostView(initWithSceneLayer:)。
- */
-- (UIView *)fetchHostViewFromScene:(FBScene *)scene keyboardHostViews:(NSArray<UIView *> **)outKeyboardViews hasKeyboardLayer:(BOOL *)outHasKeyboardLayer {
-    if (outKeyboardViews) {
-        *outKeyboardViews = nil;
-    }
-    if (outHasKeyboardLayer) {
-        *outHasKeyboardLayer = NO;
-    }
-    if (!scene) return nil;
-
+// Reads the current layer list of a scene
+- (NSArray *)_layersForScene:(FBScene *)scene {
     id layerManager = nil;
     for (NSString *key in @[@"_layerManager", @"layerManager"]) {
         @try {
@@ -1269,6 +1325,48 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         } @catch (__unused NSException *e) {}
     }
 
+    return layers;
+}
+
+// Describes what the layers show, ignoring object addresses (FrontBoard recreates the objects)
+- (NSString *)_signatureForLayers:(NSArray *)layers {
+    NSMutableString *signature = [NSMutableString string];
+    for (id layer in layers) {
+        NSString *desc = [layer description] ?: @"";
+        desc = [desc stringByReplacingOccurrencesOfString:@"FBSceneLayer: 0x[0-9a-fA-F]+"
+                                               withString:@"FBSceneLayer"
+                                                  options:NSRegularExpressionSearch
+                                                    range:NSMakeRange(0, desc.length)];
+        double level = 0.0;
+        id external = nil;
+        @try {
+            level = [[layer valueForKey:@"level"] doubleValue];
+            external = [layer valueForKey:@"externalSceneID"];
+        } @catch (__unused NSException *e) {}
+        [signature appendFormat:@"%@|%.0f|%@\n", desc, level, external];
+    }
+    return signature;
+}
+
+/**
+ * Extract all render layers from the natural FBScene and build the hosting views:
+ * - Keyboard layers (isKeyboardLayer / isKeyboardProxyLayer / Keyboard externalSceneID):
+ *   - with "keyboard inside window" on, they go in the window container and scale with it;
+ *   - off (default), they are returned in outKeyboardViews and shown full screen;
+ * - External scene layers (externalSceneID != nil): _UIExternalSceneLayerHostView;
+ * - Normal context layers: _UIContextLayerHostView.
+ */
+- (UIView *)fetchHostViewFromScene:(FBScene *)scene keyboardHostViews:(NSArray<UIView *> **)outKeyboardViews hasKeyboardLayer:(BOOL *)outHasKeyboardLayer {
+    if (outKeyboardViews) {
+        *outKeyboardViews = nil;
+    }
+    if (outHasKeyboardLayer) {
+        *outHasKeyboardLayer = NO;
+    }
+    if (!scene) return nil;
+
+    NSArray *layers = [self _layersForScene:scene];
+
     if (!layers || layers.count == 0) {
         return nil;
     }
@@ -1276,8 +1374,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     UIView *container = [[UIView alloc] initWithFrame:self.contentView.bounds];
     container.backgroundColor = [UIColor clearColor];
     container.clipsToBounds = YES;
-    // 禁止 autoresizingMask：hostedView 由 syncSceneFrame 通过 bounds/center/transform 精确驱动（含横屏旋转），
-    // 若保留 FlexibleWidth|Height 会在 transform 非单位矩阵时被 UIKit 布局系统破坏几何导致画面偏移/半屏
+    // No autoresizingMask: syncSceneFrame drives hostedView via bounds / center / transform,
+    // and flexible resizing would corrupt the geometry once a transform is applied
     container.autoresizingMask = UIViewAutoresizingNone;
 
     NSMutableArray<UIView *> *kbdViews = [NSMutableArray array];
@@ -1306,7 +1404,16 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                                ((BOOL (*)(id, SEL))objc_msgSend)(layer, @selector(isKeyboardProxyLayer)));
             BOOL isKbdExternal = ([externalSceneID isKindOfClass:[NSString class]] &&
                                   ([(NSString *)externalSceneID rangeOfString:@"Keyboard" options:NSCaseInsensitiveSearch].location != NSNotFound));
-            BOOL isAnyKeyboardLayer = (isKbd || isKbdProxy || isKbdExternal);
+            // iPadOS 15 does not always flag the keyboard, so also check the other signs:
+            // separate (external) scene, keyboard class/description, or a keyboard-high window level.
+            double level = 0.0;
+            @try { level = [[layer valueForKey:@"level"] doubleValue]; } @catch (__unused NSException *e) {}
+            NSString *info = [NSString stringWithFormat:@"%@ %@", NSStringFromClass([layer class]), [layer description]];
+            BOOL looksLikeKbd = ([info rangeOfString:@"keyboard" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                                 [info rangeOfString:@"inputwindow" options:NSCaseInsensitiveSearch].location != NSNotFound);
+            BOOL isAnyKeyboardLayer = (isKbd || isKbdProxy || isKbdExternal || externalSceneID != nil ||
+                                       looksLikeKbd || level >= 10000.0);
+            HFLog(@"layer level=%.0f keyboard=%d external=%@ %@", level, isAnyKeyboardLayer, externalSceneID, info);
             if (isAnyKeyboardLayer) {
                 foundAnyKeyboardLayer = YES;
             }
@@ -1346,13 +1453,15 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     HFLog(@"fetchHostViewFromScene: contentLayers=%lu, fullscreenKeyboardLayers=%lu, hasKeyboard=%d (inWindow=%d)",
           (unsigned long)container.subviews.count, (unsigned long)kbdViews.count, foundAnyKeyboardLayer, g_keyboardInWindowEnabled);
 
-    return (container.subviews.count > 0) ? container : nil;
+    if (container.subviews.count == 0) return nil;
+    self.hostedLayerSignature = [self _signatureForLayers:layers];
+    return container;
 }
 
 - (void)retryFetchHostView:(FBScene *)scene maxAttempts:(NSInteger)maxAttempts delay:(NSTimeInterval)delay {
     if (!scene || self.retryCount >= maxAttempts) {
         if (self.isCustomScene) {
-            // 自定义 Scene 多次重试无图层，销毁之并回退查找自然 Scene
+            // Custom scene produced no layers after retries: destroy it and fall back to the natural scene
             if (self.hostedFBScene) {
                 Class smCls = NSClassFromString(@"FBSceneManager");
                 id sm = smCls ? [smCls sharedInstance] : nil;
@@ -1376,7 +1485,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     self.retryCount += 1;
 
-    // 若当前在用自定义 Scene，重试期间如果系统自然 Scene 已就绪，则优先切回自然 Scene
+    // While using a custom scene, switch to the natural scene as soon as it is ready
     if (self.isCustomScene && self.hostedBundleID) {
         FBScene *natural = [self findExistingSceneForBundleID:self.hostedBundleID application:nil];
         if (natural) {
@@ -1455,21 +1564,21 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self _updateFullscreenKeyboardVisibility];
     [self _updateKeyboardExtensionAssertionsForActive:self.hasActiveKeyboardLayer allowRetry:YES];
 
-    // 贴边单图标态下绝不淡出 appIconView 或显示 contentView，彻底修复 KVO 刷新图层导致贴边图标消失变回 App 画面的 Bug
+    // Never fade the icon or show content while docked (stops layer refreshes replacing the docked icon)
     BOOL isDocked = (_currentState == HyperFloatingStateDockedLeft || _currentState == HyperFloatingStateDockedRight);
     if (isDocked) {
         self.appIconView.alpha = 1.0;
         self.contentView.alpha = 0.0;
         [_containerBlurView.contentView bringSubviewToFront:_appIconView];
     } else if (self.appIconView.alpha > 0.01) {
-        // 仅在非贴边态下淡出启动图标遮罩，显现真实画面
+        // Fade out the launch icon only when not docked
         [UIView animateWithDuration:0.18 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
             self.appIconView.alpha = 0.0;
             self.contentView.alpha = 1.0;
         } completion:nil];
     }
 
-    // 非 Presenter 回退模式下，重新挂载 LayerManager KVO 以监听键盘图层
+    // When not using the presenter fallback, observe the LayerManager again for keyboard layers
     if (!isPresenter && self.hostedFBScene) {
         id layerManager = nil;
         for (NSString *key in @[@"_layerManager", @"layerManager"]) {
@@ -1484,7 +1593,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
-#pragma mark - Presenter 回退机制
+// #pragma mark - Presenter fallback
 
 - (void)fallbackToPresenter:(FBScene *)scene {
     if ((self.hostedView && !self.isPresenterFallback) || self.scenePresenter) {
@@ -1537,7 +1646,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
-#pragma mark - 查找自然 Scene 与创建自定义 Scene
+// #pragma mark - Find the natural scene or create a custom one
 
 - (FBScene *)findExistingSceneForBundleID:(NSString *)bundleID application:(id)application {
     if (bundleID.length == 0) return nil;
@@ -1555,7 +1664,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             if (!ident || ![ident containsString:bundleID] || [ident containsString:@"hypercc"]) return;
             if ([scene respondsToSelector:@selector(isValid)] && ![scene isValid]) return;
 
-            // 评分优先匹配 "bundleID-" 前缀的主场景，且有效/活跃/前台加权
+            // Prefer the main scene with the "bundleID-" prefix, weighted by valid / active / foreground
             NSInteger score = [ident hasPrefix:[bundleID stringByAppendingString:@"-"]] ? 100 : 10;
             if ([scene respondsToSelector:@selector(isValid)] && [scene isValid]) score += 10;
             if ([scene respondsToSelector:@selector(isActive)] && [scene isActive]) score += 5;
@@ -1570,7 +1679,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     if (bestScene) return bestScene;
 
-    // 兜底：直接从 SBApplication 获取主场景
+    // Fallback: get the main scene from SBApplication
     if (application) {
         if ([application respondsToSelector:@selector(mainSceneHandle)]) {
             id handle = [application mainSceneHandle];
@@ -1615,10 +1724,14 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     self.presenterRetryCount = 0;
     self.isPresenterFallback = NO;
 
-    // 延迟 0.1s（100,000,000 ns）后开始尝试拉取 LayerHostView
+    // Start fetching layer hosts after 0.1s
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self.hostedFBScene != scene) return;
         [self retryFetchHostView:scene maxAttempts:maxAttempts delay:0.15];
+    });
+    // A window opened while the iPad is already in landscape should start in landscape too.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.hostedFBScene == scene) [self syncHostedSceneToDeviceOrientation];
     });
 }
 
@@ -1700,9 +1813,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
-#pragma mark - 托管入口与清理
+// #pragma mark - Hosting entry point and cleanup
 
 - (void)hostApplication:(id)app {
+    // Closing paths call this twice; skip when everything is already released
+    if (!app && !self.hostedBundleID && !self.hostedFBScene && !self.hostedView && !self.scenePresenter && self.hostedPid <= 0) return;
+
     [self stopObservingLayerManager];
     [self _clearFullscreenKeyboardViews];
     [self _invalidateForegroundAssertions];
@@ -1731,7 +1847,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         self.hostedFBScene = nil;
     }
 
-    // 释放本窗口对应的 RunningBoard 强制唤醒/保活断言与全局登记
+    // Release this window's RunningBoard assertions and global registrations
     if (self.hostedBundleID.length > 0) {
         NSString *oldBid = self.hostedBundleID;
         id oldAssertion = g_wakeAssertions[oldBid];
@@ -1769,7 +1885,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         }
     }
 
-    // 后台异步加载 App 图标作为启动遮罩与贴边图标，避免冷启动图标 I/O 阻塞主线程动画
+    // Load the app icon in the background so cold starts do not block animation
     if (bundleID.length > 0) {
         NSString *bidCopy = [bundleID copy];
         CGFloat iconScale = [UIScreen mainScreen].scale;
@@ -1785,7 +1901,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         });
     }
 
-    // 获取目标进程 PID
+    // Get the target process PID
     pid_t pid = 0;
     if ([app respondsToSelector:@selector(pid)]) {
         pid = [app pid];
@@ -1800,7 +1916,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         g_hostedPids[bundleID] = @(pid);
     }
 
-    // 通过 RunningBoard Assertion + SIGCONT 强制唤醒并防止目标 App 被系统挂起
+    // Wake the app and keep it from being suspended (RunningBoard assertion + SIGCONT)
     if (pid > 0 && g_forceForegroundEnabled) {
         @try {
             Class targetCls = NSClassFromString(@"RBSTarget");
@@ -1828,14 +1944,14 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         kill(pid, SIGCONT);
     }
 
-    // 优先获取自然 FBScene（修复大部分 App 无法显示的核心思路）
+    // Prefer the natural FBScene (this is what makes most apps display)
     FBScene *existing = [self findExistingSceneForBundleID:bundleID application:app];
     if (existing) {
         [self setupHostedScene:existing isCustom:NO maxAttempts:10];
         return;
     }
 
-    // 冷启动 App 尚未生成自然 Scene：先尝试促使主 Scene 创建并异步轮询等待真正的自然 Scene（避免过早创建无法渲染的 hypercc 自定义 Scene）
+    // Cold start: ask for the main scene and poll for it, instead of creating a custom scene too early
     @try {
         if ([app respondsToSelector:@selector(mainSceneHandle)]) {
             id handle = [app mainSceneHandle];
@@ -1856,7 +1972,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         return;
     }
 
-    // 异步持续轮询等待进程与自然 Scene 出现（最长 3 秒），期间展示图标占位
+    // Poll up to 3 seconds for the process and scene, showing the icon meanwhile
     [self _retryAcquireColdSceneForBundleID:bundleID application:app attempt:0];
 }
 
@@ -1870,7 +1986,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         if (!strongSelf || ![strongSelf.hostedBundleID isEqualToString:bundleID] || strongSelf.hostedFBScene != nil) {
             return;
         }
-        // 更新刚启动出来的 PID 并补挂 RunningBoard 保活
+        // Record the newly launched PID and add the keep-alive assertion
         if (strongSelf.hostedPid <= 0 && app) {
             pid_t pid = 0;
             if ([app respondsToSelector:@selector(pid)]) pid = [app pid];
@@ -1901,7 +2017,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                 kill(pid, SIGCONT);
             }
         }
-        // 周期性促使主场景激活（冷启动首 1 秒内最有效）
+        // Nudge main scene activation periodically (most effective in the first second)
         if ((attempt == 2 || attempt == 5 || attempt == 10) && app) {
             @try {
                 if ([app respondsToSelector:@selector(mainSceneHandle)]) {
@@ -1931,18 +2047,22 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     });
 }
 
-#pragma mark - 画面等比缩放同步
+// #pragma mark - Scale the hosted content
 
 - (void)syncSceneFrame {
     if (!self.hostedFBScene) return;
+
+    // UIVisualEffectView resizes its children late; force it so we never scale to a stale size.
+    [self.containerBlurView layoutIfNeeded];
+    self.contentView.frame = self.containerBlurView.bounds;
 
     CGSize contentSize = self.contentView.bounds.size;
     if (contentSize.width <= 0.0 || contentSize.height <= 0.0) return;
 
     if (!self.hostedView || self.hostedView.superview != self.contentView) return;
 
-    // _UIContextLayerHostView 在 iOS 上已按 App 自身方向摆正渲染（横屏为 longSide×shortSide，竖屏为 shortSide×longSide），
-    // 无需对 hostedView 额外叠加 ±90° 旋转，只需将画布 bounds 设为 visW×visH 再按比例缩放即可
+    // The layer host already renders upright for the app's own orientation,
+    // so no extra rotation is applied: set bounds to the app size and scale uniformly
     CGRect logicalBounds = [self hyperLogicalScreenBounds];
     CGFloat shortSide = MAX(1.0, logicalBounds.size.width);
     CGFloat longSide  = MAX(1.0, logicalBounds.size.height);
@@ -1966,15 +2086,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         self.hostedView.center = centerPt;
     }
 
-    CGAffineTransform targetTransform;
-    if (g_freeResizeEnabled) {
-        CGFloat scale = MAX(contentSize.width / visW, contentSize.height / visH);
-        targetTransform = CGAffineTransformMakeScale(scale, scale);
-    } else {
-        CGFloat scaleX = contentSize.width / visW;
-        CGFloat scaleY = contentSize.height / visH;
-        targetTransform = CGAffineTransformMakeScale(scaleX, scaleY);
-    }
+    // Uniform "fit": the whole app is always visible, never cropped or distorted.
+    CGFloat scale = MIN(contentSize.width / visW, contentSize.height / visH);
+    if (!isfinite(scale) || scale <= 0.0) return;
+    CGAffineTransform targetTransform = CGAffineTransformMakeScale(scale, scale);
     if (!CGAffineTransformEqualToTransform(self.hostedView.transform, targetTransform)) {
         self.hostedView.transform = targetTransform;
     }
@@ -1984,9 +2099,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         [self.hostedView.layer setNeedsDisplay];
     }
 
-    if (self.fullscreenKeyboardContainer && !self.fullscreenKeyboardContainer.hidden) {
-        self.fullscreenKeyboardContainer.frame = self.view.bounds;
-    }
+    [self _layoutFullscreenKeyboard];
 }
 
 - (void)_performActionsForUIScene:(id)uiScene withUpdatedFBSScene:(id)fbsScene settingsDiff:(id)diff fromSettings:(id)oldSettings transitionContext:(id)ctx lifecycleActionType:(unsigned int)type {
@@ -1995,7 +2108,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
-#pragma mark - 状态机切换动画
+// #pragma mark - State transitions
 
 - (void)switchToState:(HyperFloatingState)state animated:(BOOL)animated {
     _currentState = state;
@@ -2006,7 +2119,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         }
     }
 
-    // 确保手势遮罩、图标、顶部/底部横条、胶囊收回遮罩与胶囊位于托管画面之上
+    // Keep masks, icon, handles and pill above the hosted content
     [_containerBlurView.contentView bringSubviewToFront:_touchBlockerView];
     [_containerBlurView.contentView bringSubviewToFront:_leftDragEdge];
     [_containerBlurView.contentView bringSubviewToFront:_rightDragEdge];
@@ -2041,7 +2154,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             targetFrame = self.miniFrame;
             targetAlpha = 1.0;
             targetRadius = 20.0;
-            // 若真实画面尚未注入，显示 App 图标作为启动遮罩，视觉更快
+            // Show the app icon as a cover until real content is injected
             showIconMask = (self.hostedView == nil);
             break;
         case HyperFloatingStateDockedLeft:
@@ -2060,14 +2173,14 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             targetFrame = self.expandedFrame;
             targetAlpha = 1.0;
             targetRadius = g_cornerRadius;
-            // 若真实画面尚未注入，大窗同样先展示 App 图标遮罩，画面就绪后再平滑淡出渐变
+            // The expanded window also shows the icon cover until content is ready
             showIconMask = (self.hostedView == nil);
             break;
     }
 
     [self _hidePillImmediately];
 
-    // 收缩进入贴边单图标前，先无动画将 appIconView 置于当前窗口正中心，避免从左上角 (0,0) 滑入
+    // Before docking, centre the icon without animation so it does not slide in from (0,0)
     BOOL enteringDock = (state == HyperFloatingStateDockedLeft || state == HyperFloatingStateDockedRight);
     if (enteringDock && self.appIconView.alpha < 0.05) {
         [UIView performWithoutAnimation:^{
@@ -2096,7 +2209,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             self.shellOutlineView.alpha = 0.0;
         }
 
-        // 顶部横条仅在大窗态显示；缩至迷你挂起小窗或贴边态时直接隐藏
+        // The top handle only shows in the expanded state
         self.headerHandleBar.alpha = (state == HyperFloatingStateExpanded) ? 1.0 : 0.0;
         self.contentView.alpha = showIconMask ? 0.0 : 1.0;
 
@@ -2114,7 +2227,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             self.containerBlurView.layer.borderWidth = (state == HyperFloatingStateMini) ? 0.0 : (1.0 / scale);
             self.containerBlurView.layer.borderColor = [self adaptiveBorderColor].CGColor;
         } else {
-            // 从贴边单图标放大展开时，保持图标始终位于目标窗口正中心淡出（不往左上角跑）
+            // When enlarging from a docked icon, fade the icon out at the centre
             self.appIconView.frame = CGRectMake((targetFrame.size.width - 48.0) * 0.5,
                                                 (targetFrame.size.height - 48.0) * 0.5,
                                                 48.0, 48.0);
@@ -2163,7 +2276,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
-#pragma mark - 长按缩放反馈
+// #pragma mark - Long press scale feedback
 
 - (void)handleLongPress:(UILongPressGestureRecognizer *)gesture {
     if (!g_longPressMenuEnabled) return;
@@ -2192,7 +2305,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
-#pragma mark - 顶部小胶囊菜单
+// #pragma mark - Top pill menu
 
 - (UIButton *)_makePillButtonWithSymbol:(NSString *)symbolName action:(SEL)action label:(NSString *)label {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -2355,7 +2468,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         self.headerHandleBar.alpha = (self.currentState == HyperFloatingStateExpanded) ? 1.0 : 0.0;
         self.headerHandleBar.transform = CGAffineTransformIdentity;
     } completion:^(BOOL finished) {
-        // 仅当当前确实仍处于收起状态时才隐藏，彻底修复手快连续开关时被打断导致胶囊不可见的竞态 Bug
+        // Hide only if still collapsed (fixes an invisible pill after fast toggling)
         if (!self->_isPillVisible) {
             self.pillContainer.hidden = YES;
         }
@@ -2371,7 +2484,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         self.bottomHandleBar.transform = expanded ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.35, 1.0);
     }
 
-    // 外侧左右圆弧紧贴 containerBlurView 底部圆角外缘 5pt 处
+    // Corner arcs sit 5pt outside the rounded corners
     self.bottomLeftArcView.frame = CGRectMake(frame.origin.x - 8.0, CGRectGetMaxY(frame) - 36.0, 44.0, 44.0);
     self.bottomRightArcView.frame = CGRectMake(CGRectGetMaxX(frame) - 36.0, CGRectGetMaxY(frame) - 36.0, 44.0, 44.0);
     if (!expanded) {
@@ -2398,7 +2511,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         } completion:nil];
     }
 
-    // 约 4 秒无接触自动渐隐隐藏，触碰底角或再次操作时立即重新亮起
+    // Arcs fade after about 4 seconds without touches and return on the next touch
     [self performSelector:@selector(_autoHideCornerArcs) withObject:nil afterDelay:4.0];
 }
 
@@ -2415,7 +2528,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     } completion:nil];
 }
 
-#pragma mark - 挂起半透明 PP 手机壳白色轮廓（物理绑定于 windowWrapperView，永不错位残留）
+// #pragma mark - Translucent docking outline (attached to the wrapper, so it never drifts)
 
 - (void)_cancelShellOutlineTimer {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(_autoHideShellOutline) object:nil];
@@ -2441,7 +2554,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
 - (void)_scheduleShellOutlineAutoHide {
     [self _cancelShellOutlineTimer];
-    // 挂起模式后延长显示 4 秒，再平滑渐隐
+    // Keep it 4 seconds after docking mode, then fade
     [self performSelector:@selector(_autoHideShellOutline) withObject:nil afterDelay:4.0];
 }
 
@@ -2451,9 +2564,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 }
 
 /**
- * 手动全屏打开同名 App 时的零延迟退场动画：
- * 立刻同步切断托管（不截取实时 Scene 快照，避免阻塞 CA 渲染导致全屏启动变慢/闪屏），
- * 动画期间改用已缓存的 App 图标缩略图做快速缩小渐隐。
+ * Exit animation when the same app is opened full screen:
+ * detach hosting immediately (no live snapshot, which would slow the launch),
+ * and shrink and fade the cached app icon instead.
  */
 - (void)dismissWithShrinkAnimation {
     if (_currentState == HyperFloatingStateHidden) return;
@@ -2463,10 +2576,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self _hidePillImmediately];
     [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:NO];
 
-    // 第一时间直接切断 FBScene 与保活断言，让全屏 App 零延迟接管画面
+    // Detach the FBScene and assertions first so the full screen app takes over at once
     [self hostApplication:nil];
 
-    // 动画期间展示已缓存的 App 图标缩略图（零 GPU 回读开销）
+    // Show the cached app icon during the animation
     CGRect bounds = self.containerBlurView.bounds;
     CGFloat iconSize = MIN(64.0, MIN(bounds.size.width, bounds.size.height) * 0.45);
     self.appIconView.frame = CGRectMake((bounds.size.width - iconSize) * 0.5,
@@ -2498,7 +2611,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }];
 }
 
-#pragma mark - 锁屏隐藏与解锁自动唤醒刷新
+// #pragma mark - Hide on lock screen, restore after unlock
 
 - (void)hideForLockScreen {
     if (_currentState == HyperFloatingStateHidden) return;
@@ -2514,7 +2627,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     NSString *bundleID = self.hostedBundleID;
     if (bundleID.length == 0) return;
 
-    // 1. 重新申请 RunningBoard 保活断言并 SIGCONT 唤醒可能被息屏挂起的进程
+    // 1. Re-acquire the keep-alive assertion and SIGCONT the process
     if (self.hostedPid > 0 && g_forceForegroundEnabled) {
         id oldAssertion = g_wakeAssertions[bundleID];
         if (oldAssertion) {
@@ -2545,7 +2658,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         [self _updateForegroundAssertionsForExpanded:(_currentState == HyperFloatingStateExpanded)];
     }
 
-    // 2. 检查当前 FBScene 是否仍有效，若失效则重新查找自然 Scene
+    // 2. Check the FBScene is still valid, otherwise find the natural scene again
     FBScene *scene = self.hostedFBScene;
     if (!scene || ([scene respondsToSelector:@selector(isValid)] && ![scene isValid])) {
         scene = [self findExistingSceneForBundleID:bundleID application:nil];
@@ -2556,7 +2669,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
     if (!scene) return;
 
-    // 3. 强制将 FBScene 推回前台活跃状态并重新拉取最新的 LayerHostView
+    // 3. Bring the FBScene back to the foreground and re-fetch its layer host
     [self ensureSceneActive:scene];
     NSArray<UIView *> *kbdViews = nil;
     BOOL hasKbd = NO;
@@ -2576,7 +2689,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     HyperFloatingWindow *win = (HyperFloatingWindow *)self.view.window;
     [win ensureBoundToMainScene];
 
-    // 先唤醒并刷新 FBScene；缓冲 0.25s 期间保持窗口完全隐藏（屏幕绝不留小点），再从零透明度柔和弹大
+    // Wake the scene first, stay hidden for 0.25s, then fade and scale in
     [self _refreshHostedSceneAfterUnlock];
 
     __weak typeof(self) weakSelf = self;
@@ -2610,7 +2723,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         }];
     });
 
-    // 解锁过渡约 0.45s 后再做一次轻量兜底刷新，确保刚唤醒的 App 图层完全恢复渲染
+    // Refresh once more after about 0.45s to make sure rendering has resumed
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [weakSelf _refreshHostedSceneAfterUnlock];
     });
@@ -2647,10 +2760,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     CGFloat screenW = vp.size.width;
     CGFloat screenH = vp.size.height;
     BOOL isViewportLandscape = (screenW > screenH);
-    CGFloat topSafe = isViewportLandscape ? 12.0 : 54.0;
-    CGFloat bottomSafe = isViewportLandscape ? 12.0 : 45.0;
+    CGFloat topSafe = HFTopSafe(isViewportLandscape);
+    CGFloat bottomSafe = HFBottomSafe(isViewportLandscape);
 
-    // 把视觉上的 transform 折叠回真实的 frame，防止弹簧过渡跳帧
+    // Fold the visual transform into the real frame to avoid a jump in the spring animation
     CGRect currentVisualFrame = self.windowWrapperView.frame;
     self.windowWrapperView.transform = CGAffineTransformIdentity;
     self.windowWrapperView.frame = currentVisualFrame;
@@ -2685,7 +2798,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         self.windowWrapperView.frame = mini;
         [self _setWindowCornerRadius:20.0];
         self.headerHandleBar.frame = CGRectMake((mini.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
-        // 挂起迷你小窗直接隐藏顶部横条
+        // Docked mini window hides the top handle
         self.headerHandleBar.alpha = 0.0;
         self.bottomHandleBar.transform = CGAffineTransformMakeScale(0.35, 1.0);
         [self _layoutBottomChromeForFrame:mini expanded:NO];
@@ -2700,7 +2813,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 - (void)_updateAdaptiveChromeAppearance {
     BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
 
-    // 1. 顶部胶囊菜单：毛玻璃材质 + 对比描边 + 高对比图标（无论白底黑底均清晰分离）
+    // 1. Top pill: blur, contrasting border and icons
     _pillBlurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
     _pillBlurView.layer.borderColor = isDark
         ? [UIColor colorWithWhite:1.0 alpha:0.22].CGColor
@@ -2719,14 +2832,14 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         }
     }
 
-    // 2. 顶部与底部居中横条：纯中性灰胶囊（无白边），在纯黑与纯白背景下都自然清晰
+    // 2. Top and bottom handles: neutral grey
     UIColor *handleFill = [UIColor colorWithWhite:0.52 alpha:0.80];
     _headerHandleBar.backgroundColor = handleFill;
     _headerHandleBar.layer.borderWidth = 0.0;
     _bottomHandleBar.backgroundColor = handleFill;
     _bottomHandleBar.layer.borderWidth = 0.0;
 
-    // 3. 底部左右圆弧缩放手柄：亮白色弧线 + 柔和深色阴影，浅色/深色壁纸及 App 上都清晰可见
+    // 3. Corner arcs: bright white with a soft shadow
     CGColorRef arcColor = isDark
         ? [UIColor colorWithWhite:0.92 alpha:0.90].CGColor
         : [UIColor colorWithWhite:1.0 alpha:0.95].CGColor;
@@ -2749,21 +2862,21 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
-#pragma mark - 贴边单图标纯数学反推展开坐标（不缓存旧位置）
+// #pragma mark - Compute the restore frame from a docked icon (no cached position)
 
 /**
- * 根据当前贴边单图标的实时位置与所在侧边，纯函数反推还原形态的展开位置：
- * - 迷你小窗（贴边时采用中心对齐）：反推 y = dockMidY - miniH / 2，x 就近贴当前侧边；
- * - 大窗（贴边时采用顶部对齐）：反推 y = dockY，x 就近贴当前侧边；
- * 若小图标未移动则精准回到进入前的位置；若小图标被上下/左右移动过，则自然呈现对应的相对位移。
+ * Derive the restored frame from the docked icon's position and side:
+ * - mini window (centre aligned): y = dockMidY - miniH / 2, against the same side;
+ * - expanded window (top aligned): y = dockY, against the same side;
+ * so an icon that was moved restores at the matching relative position.
  */
 - (CGRect)_computeRestoreFrameForDockRect:(CGRect)dockRect isLeft:(BOOL)isLeft targetState:(HyperFloatingState)targetState {
     CGRect vp = [self hyperPhysicalScreenBounds];
     CGFloat screenW = vp.size.width;
     CGFloat screenH = vp.size.height;
     BOOL isViewportLandscape = (screenW > screenH);
-    CGFloat topSafe = isViewportLandscape ? 12.0 : 54.0;
-    CGFloat bottomSafe = isViewportLandscape ? 12.0 : 45.0;
+    CGFloat topSafe = HFTopSafe(isViewportLandscape);
+    CGFloat bottomSafe = HFBottomSafe(isViewportLandscape);
 
     if (targetState == HyperFloatingStateMini) {
         CGSize miniSize = self.miniFrame.size;
@@ -2780,16 +2893,16 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 }
 
 /**
- * 纯数学全屏相对位置映射：根据迷你小窗在屏幕安全可移动范围内的归一化比例 (rx, ry)，
- * 映射到大窗的全屏安全可移动范围（不缓存旧坐标，拖到哪儿就在对应全屏相对位置展开）。
+ * Map the mini window's relative position (rx, ry) in the safe area
+ * onto the expanded window's safe area (no cached coordinates).
  */
 - (CGRect)_computeExpandedFrameFromMiniRect:(CGRect)miniRect {
     CGRect vp = [self hyperPhysicalScreenBounds];
     CGFloat screenW = vp.size.width;
     CGFloat screenH = vp.size.height;
     BOOL isViewportLandscape = (screenW > screenH);
-    CGFloat topSafe = isViewportLandscape ? 12.0 : 54.0;
-    CGFloat bottomSafe = isViewportLandscape ? 12.0 : 45.0;
+    CGFloat topSafe = HFTopSafe(isViewportLandscape);
+    CGFloat bottomSafe = HFBottomSafe(isViewportLandscape);
     CGSize expSize = self.expandedFrame.size;
 
     CGFloat miniMaxX = MAX(1.0, screenW - miniRect.size.width - 24.0);
@@ -2804,7 +2917,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     return CGRectMake(targetX, targetY, expSize.width, expSize.height);
 }
 
-#pragma mark - 胶囊按钮事件
+// #pragma mark - Pill button actions
 
 - (void)_pillDockTapped:(id)sender {
     [self _hidePillImmediately];
@@ -2813,8 +2926,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     CGFloat screenW = vp.size.width;
     CGFloat screenH = vp.size.height;
     BOOL isViewportLandscape = (screenW > screenH);
-    CGFloat topSafe = isViewportLandscape ? 12.0 : 54.0;
-    CGFloat bottomSafe = isViewportLandscape ? 12.0 : 45.0;
+    CGFloat topSafe = HFTopSafe(isViewportLandscape);
+    CGFloat bottomSafe = HFBottomSafe(isViewportLandscape);
     _stateBeforeDock = HyperFloatingStateExpanded;
     CGFloat proposedCenterY = self.windowWrapperView.center.y;
     CGFloat resolvedCenterY = [[HyperWindowManager sharedManager] resolveDockedYForWindow:(HyperFloatingWindow *)self.view.window proposedCenterY:proposedCenterY];
@@ -2844,7 +2957,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     NSString *bundleID = [self.hostedBundleID copy];
     HFLog(@"_expandToFullscreen: returning to fullscreen for %@", bundleID);
 
-    // 先解除托管视图与全局状态，防止重回全屏时与关闭动画竞争导致黑屏/重播动画
+    // Detach hosting and global state first to avoid a black screen or replayed animation
     [self hostApplication:nil];
     [self switchToState:HyperFloatingStateHidden animated:YES];
 
@@ -2862,11 +2975,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self _expandToFullscreen];
 }
 
-#pragma mark - 点击与拖动交互
+// #pragma mark - Tap and drag
 
 - (void)handleTap:(UITapGestureRecognizer *)gesture {
     if (_currentState == HyperFloatingStateDockedLeft || _currentState == HyperFloatingStateDockedRight) {
-        // 恢复进入贴边单图标之前的形态（大窗或迷你小窗），位置由当前图标坐标通过纯函数就近反推
+        // Restore the previous form (expanded or mini), positioned from the icon's current location
         HyperFloatingState targetState = (_stateBeforeDock == HyperFloatingStateMini)
             ? HyperFloatingStateMini
             : HyperFloatingStateExpanded;
@@ -2884,24 +2997,24 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 
     if (_currentState == HyperFloatingStateMini) {
-        // 若本次是由“底部上滑”进入迷你小窗，首次点击放大使用标准比例（横屏 App 自动横向展开）
+        // If the mini window came from the bottom swipe, use the standard ratio on first expand
         if (self.useFixedExpandScaleFromBottomGesture) {
             self.useFixedExpandScaleFromBottomGesture = NO;
             CGRect vp = [self hyperPhysicalScreenBounds];
             CGFloat screenW = vp.size.width;
             CGFloat screenH = vp.size.height;
             BOOL isViewportLandscape = (screenW > screenH);
-            CGFloat topSafe = isViewportLandscape ? 12.0 : 54.0;
-            CGFloat bottomSafe = isViewportLandscape ? 12.0 : 45.0;
+            CGFloat topSafe = HFTopSafe(isViewportLandscape);
+            CGFloat bottomSafe = HFBottomSafe(isViewportLandscape);
             CGRect logical = [self hyperLogicalScreenBounds];
             CGFloat portraitAspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
 
             CGFloat fixedW, fixedH;
             if ([self isHostedSceneLandscape]) {
-                fixedW = isViewportLandscape ? MIN(screenW * 0.52, 420.0) : (screenW * 0.86);
+                fixedW = isViewportLandscape ? MIN(screenW * 0.52, MAX(420.0, screenH * 0.65)) : (screenW * 0.86);
                 fixedH = MIN(fixedW / portraitAspect, screenH - topSafe - bottomSafe);
             } else if (isViewportLandscape) {
-                fixedH = MIN(screenH - topSafe - bottomSafe, 320.0);
+                fixedH = MIN(screenH - topSafe - bottomSafe, MAX(320.0, screenH * 0.75));
                 fixedW = fixedH / portraitAspect;
             } else {
                 fixedW = screenW * 0.70;
@@ -2911,7 +3024,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             exp.size = CGSizeMake(fixedW, fixedH);
             self.expandedFrame = exp;
         }
-        // 按迷你小窗当前的全屏相对比例位置直接展开回大窗（不缓存旧坐标）
+        // Expand according to the mini window's current relative position
         self.expandedFrame = [self _computeExpandedFrameFromMiniRect:self.windowWrapperView.frame];
         [self switchToState:HyperFloatingStateExpanded animated:YES];
         return;
@@ -3010,7 +3123,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         if (_panMode == HyperPanModeResizeBottomLeft || _panMode == HyperPanModeResizeBottomRight) {
             BOOL isLeftCorner = (_panMode == HyperPanModeResizeBottomLeft);
             if (!g_freeResizeEnabled) {
-                // 锁定屏幕纵横比 1:1 跟手缩放（同时受当前视口宽高安全区约束，避免横屏下竖屏小窗撑出屏幕或误触发挂起）
+                // Locked aspect ratio resize, limited to the current safe area
                 CGPoint ptInView = [gesture locationInView:self.view];
                 CGFloat denom = 1.0 + aspect * aspect;
                 CGFloat dx = isLeftCorner
@@ -3054,7 +3167,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                 return;
             }
 
-            // 自由小窗模式：宽、高独立自由缩放（最小 140×100，最大 96%×92%，超界橡皮筋阻尼）
+            // Free resize: width and height independent (min 140x100, max 96% x 92%, rubber band beyond)
             CGFloat rawW = isLeftCorner
                 ? (_panStartFrame.size.width - translation.x)
                 : (_panStartFrame.size.width + translation.x);
@@ -3102,7 +3215,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             [self _updateTouchZonesForSize:f.size expanded:YES];
             [self syncSceneFrame];
 
-            // 宽与高同时缩过最小阈值的橡皮筋区 -> 亮起 PP 壳白边准备挂起，拉回即取消（避免正常拉扁/拉窄误触）
+            // Both sizes below the minimum arms docking; pulling back cancels (avoids accidents when flattening)
             if (!_hangUpArmed && newW < 126.0 && newH < 175.0) {
                 _hangUpArmed = YES;
                 _hangUpIsLeft = (CGRectGetMidX(f) < screenW * 0.5);
@@ -3118,9 +3231,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         }
 
         if (_panMode == HyperPanModeBottomBar) {
-            // 底部居中横条：
-            // - 向下拉：微放大预览全屏，过阈值震动
-            // - 向上慢拖：带阻尼轻轻上移并微微缩小（约 0.88x），拉过 55pt 且速度平缓即震动亮起白边（无需拖到顶角），松手就近贴靠左右边缘
+            // Bottom centre bar:
+            // - pull down: slight enlarge to preview full screen, haptic past the threshold
+            // - slow drag up: shrink to about 0.88x; past 55pt at low speed arms docking, release to dock nearby
             self.bottomLeftArcView.alpha = 0.0;
             self.bottomRightArcView.alpha = 0.0;
 
@@ -3148,7 +3261,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             } else {
                 CGFloat upDist = -translation.y;
                 CGFloat progress = MIN(upDist / 120.0, 1.0);
-                // 还原小米慢拖手感：窗口轻微缩小至约 0.88x，横向位移按 progress 连续平滑过渡，彻底消除越过 y=0 时的左右瞬移
+                // Slow drag: shrink smoothly and shift sideways by progress, without jumping when crossing y=0
                 CGFloat scale = 1.0 - progress * 0.12;
                 CGFloat shiftX = translation.x * 0.30 * progress;
                 CGFloat shiftY = -MIN(upDist * 0.45, 72.0);
@@ -3160,7 +3273,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                 _windowWrapperView.alpha = 1.0;
                 _bottomHandleBar.transform = CGAffineTransformMakeScale(MAX(0.80, 1.18 - progress * 0.30), 1.1);
 
-                // 慢拖过 55pt 且垂直速度平缓（< 320）-> 未松手即亮起白边并震动，准备就近挂起
+                // Past 55pt with low vertical speed (< 320): arm docking before release
                 if (!_hangUpArmed && upDist >= 55.0 && fabs(velocity.y) < 320.0) {
                     _hangUpArmed = YES;
                     _hangUpIsLeft = (CGRectGetMidX(_windowWrapperView.frame) < screenW * 0.5);
@@ -3182,7 +3295,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         CGFloat rawY = _panStartFrameOrigin.y + translation.y * factor;
 
         if (_currentState == HyperFloatingStateExpanded) {
-            // 大窗拖过屏幕左右边界时增加阻尼，需要刻意用力推/甩才触发贴边
+            // Resist dragging the expanded window past the side edges
             CGFloat minX = leftSafe;
             CGFloat maxX = screenW - f.size.width - rightSafe;
             if (rawX < minX) {
@@ -3191,7 +3304,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                 rawX = maxX + (rawX - maxX) * 0.45;
             }
         } else if (_currentState == HyperFloatingStateMini) {
-            // 迷你小窗左右边缘同样增加 0.45 阻力（与大窗一致），顶部保留 0.32 重阻力防误删
+            // Same 0.45 resistance on the mini window's sides, and 0.32 at the top
             CGFloat minX = leftSafe;
             CGFloat maxX = screenW - f.size.width - rightSafe;
             if (rawX < minX) {
@@ -3217,7 +3330,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         return;
     }
 
-    // 处理底部左右角自由缩放松手（带惯性滑行 + 回弹约束；若已进入挂起阈值则就近吸附挂起）
+    // Release after corner resize (inertia and spring back; dock if armed)
     if (_panMode == HyperPanModeResizeBottomLeft || _panMode == HyperPanModeResizeBottomRight) {
         BOOL isLeftCorner = (_panMode == HyperPanModeResizeBottomLeft);
         _bottomLeftArcLayer.lineWidth = 4.0;
@@ -3287,7 +3400,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         return;
     }
 
-    // 处理底部居中横条松手（下拉全屏 / 向上快速甩关闭 / 向上慢拖就近挂起 / 未达阈值回弹）
+    // Release of the bottom bar (full screen / flick to close / dock / spring back)
     if (_panMode == HyperPanModeBottomBar) {
         _panMode = HyperPanModeMove;
         BOOL armedHangUp = _hangUpArmed;
@@ -3302,7 +3415,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             [self _expandToFullscreen];
             return;
         }
-        // 向上快速甩出 -> 回退 Pre8 正上方带惯性飞出关闭，同时保留震动反馈
+        // Fast flick up: fly out and close, with haptic
         if (velocity.y < -650.0) {
             [_actionHaptic impactOccurredWithIntensity:0.95];
             [self _setShellOutlineVisible:NO animated:NO];
@@ -3329,12 +3442,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             }];
             return;
         }
-        // 慢拖挂起 -> 弹性变成迷你小窗并就近贴靠左右边缘（保持就近 Y 高度），白边保留 4 秒
+        // Slow drag armed: turn into a mini window against the nearest edge
         if (armedHangUp) {
             [self _snapToHangUpMiniIsLeft:snapLeft keepNearestY:YES];
             return;
         }
-        // 未达阈值，平滑回弹
+        // Below threshold: spring back
         [self _setShellOutlineVisible:NO animated:YES];
         [UIView animateWithDuration:0.38
                               delay:0.0
@@ -3360,16 +3473,16 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     HyperFloatingState nextState = _currentState;
     CGRect targetFrame = curFrame;
 
-    // 已移除顶部拖动/拖至屏幕上方自动关闭逻辑（关闭仅通过顶部胶囊「关闭」或底部横条快速上甩触发）
+    // Drag-to-top closing was removed (close with the pill or a fast flick of the bottom bar)
     CGFloat projectedX = curX + velocity.x * 0.15;
     CGFloat projectedY = curY + velocity.y * 0.15;
 
     if (_currentState == HyperFloatingStateExpanded) {
-        // 大窗变单图标贴边：必须同时满足
-        // 1) 窗口已拖到屏幕左/右边缘（< 18pt）；
-        // 2) 仍保留足够横向剩余冲力（|velocity.x| > 680）；
-        // 3) 明确是横向甩而非向上拖（|vx| > |vy| * 1.4）。
-        // 否则平滑平移回屏幕内安全位置，杜绝向上拖时误触贴边
+        // Docking the expanded window requires all of:
+        // 1) the window is at a side edge (< 18pt);
+        // 2) enough horizontal speed remains (|velocity.x| > 680);
+        // 3) the flick is clearly horizontal (|vx| > |vy| * 1.4).
+        // Otherwise slide back into the safe area
         BOOL isHorizontalFlick = (fabs(velocity.x) > fabs(velocity.y) * 1.4);
         if (g_sideDockingEnabled && curX < 18.0 && velocity.x < -680.0 && isHorizontalFlick) {
             _stateBeforeDock = HyperFloatingStateExpanded;
@@ -3396,8 +3509,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             self.expandedFrame = targetFrame;
         }
     } else {
-        // 迷你小窗向上甩关闭（力度调松至原版 0.5 倍）：触顶（curY <= topSafe + 14pt）
-        // 且触顶瞬间仍有足够正上冲力（velocity.y < -1400，|vy| > |vx| * 1.5）即飞出关闭；否则停在顶边
+        // Flick the mini window up to close: it must be at the top (curY <= topSafe + 14pt)
+        // with enough upward speed (velocity.y < -1400, |vy| > |vx| * 1.5); otherwise stop at the top
         if (_currentState == HyperFloatingStateMini &&
             curY <= (topSafe + 14.0) &&
             velocity.y < -1400.0 &&
@@ -3422,9 +3535,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             return;
         }
 
-        // 迷你小窗贴边成单图标：与普通大窗完全一致——去掉“拖出边缘一部分就缩”，
-        // 必须已到边缘（< 18pt）、仍具足够横向甩力（|velocity.x| > 680）且横向为主（|vx| > |vy| * 1.4）才变单图标；
-        // 已在贴边态的图标允许平滑左右换边或上下调整
+        // The mini window docks under the same rules as the expanded one:
+        // at the edge (< 18pt), fast enough (|velocity.x| > 680) and mostly horizontal (|vx| > |vy| * 1.4);
+        // an already docked icon can move freely between sides or up and down
         BOOL isHorizontalFlick = (fabs(velocity.x) > fabs(velocity.y) * 1.4);
         BOOL shouldDockLeft = g_sideDockingEnabled && ((_currentState == HyperFloatingStateMini)
             ? (curX < 18.0 && velocity.x < -680.0 && isHorizontalFlick)
@@ -3467,7 +3580,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         }
     }
 
-    // 计算初始弹簧速度，使跟手释放动画更自然
+    // Initial spring velocity for a natural release animation
     CGFloat dx = targetFrame.origin.x - _windowWrapperView.frame.origin.x;
     CGFloat dy = targetFrame.origin.y - _windowWrapperView.frame.origin.y;
     CGFloat dist = sqrt(dx * dx + dy * dy);
@@ -3532,7 +3645,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             if (nextState != HyperFloatingStateMini) {
                 self.shellOutlineView.alpha = 0.0;
             }
-            // 仅大窗态显示顶部横条，迷你挂起小窗直接隐藏
+            // Top handle only in the expanded state
             self.headerHandleBar.alpha = (nextState == HyperFloatingStateExpanded) ? 1.0 : 0.0;
             self.appIconView.alpha = 0.0;
             self.contentView.alpha = 1.0;
