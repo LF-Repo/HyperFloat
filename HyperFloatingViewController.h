@@ -6,7 +6,7 @@
 @property (nonatomic, assign) HyperFloatingState currentState;
 @property (nonatomic, assign) UIInterfaceOrientation hyperInterfaceOrientation;
 
-// Visual container and gesture mask views (windowWrapperView holds the outline and blur views together)
+// 视觉容器与手势遮罩视图（windowWrapperView 同时包裹 shellOutlineView 与 containerBlurView，确保 PP 壳永不错位残留）
 @property (nonatomic, strong) UIView *windowWrapperView;
 @property (nonatomic, strong) UIVisualEffectView *containerBlurView;
 @property (nonatomic, strong) UIView *headerHandleBar;
@@ -14,7 +14,7 @@
 @property (nonatomic, strong) UIView *touchBlockerView;
 @property (nonatomic, strong) UIImageView *appIconView;
 
-// Scene hosting and rendering state
+// Scene 托管与渲染状态
 @property (nonatomic, copy) NSString *hostedBundleID;
 @property (nonatomic, strong) FBScene *hostedFBScene;
 @property (nonatomic, assign) BOOL isCustomScene;
@@ -30,14 +30,12 @@
 @property (nonatomic, strong) _UIScenePresenter *scenePresenter;
 @property (nonatomic, assign) BOOL isPresenterFallback;
 @property (nonatomic, strong) id observedLayerManager;
-@property (nonatomic, copy) NSString *hostedLayerSignature;
-@property (nonatomic, assign) BOOL layerRefreshPending;
 
-// Saved mini / expanded frames
+// 小窗 / 大窗尺寸记录
 @property (nonatomic, assign) CGRect miniFrame;
 @property (nonatomic, assign) CGRect expandedFrame;
 
-// The 4 touch zone views of the expanded window (turn red when the overlay option is on)
+// 大窗 4 个真实触控热区视图（挂载于 windowWrapperView 上，开启红框时直接将它们自身染红，100% 所见即所得）
 @property (nonatomic, strong) UIView *topTouchOverlay;
 @property (nonatomic, strong) UIView *bottomTouchOverlay;
 @property (nonatomic, strong) UIView *bottomLeftCornerOverlay;
@@ -45,7 +43,7 @@
 @property (nonatomic, strong) UIView *leftDragEdge;
 @property (nonatomic, strong) UIView *rightDragEdge;
 
-// Top pill menu (separate button sets and order for normal and compact windows)
+// 顶部小胶囊菜单（支持默认/较小窗口两档自定义按钮与顺序）
 @property (nonatomic, strong) UIView *pillDismissOverlay;
 @property (nonatomic, strong) UIView *pillContainer;
 @property (nonatomic, strong) UIVisualEffectView *pillBlurView;
@@ -57,20 +55,20 @@
 @property (nonatomic, strong) UIButton *pillFullscreenBtn;
 @property (nonatomic, assign) BOOL isPillVisible;
 
-// Bottom control bar and corner arc handles (expanded only; arcs hide after 4 seconds idle)
+// 底部小米风格控制条与左右圆弧缩放手柄（仅大窗态显示，底角白线 4 秒无操作自动隐藏）
 @property (nonatomic, strong) UIView *bottomHandleBar;
 @property (nonatomic, strong) UIView *bottomLeftArcView;
 @property (nonatomic, strong) UIView *bottomRightArcView;
 @property (nonatomic, strong) CAShapeLayer *bottomLeftArcLayer;
 @property (nonatomic, strong) CAShapeLayer *bottomRightArcLayer;
 
-// Translucent white outline shown when docking is armed (fades after 4 seconds)
+// 挂起触发时的外圈半透明白边轮廓（类半透明 PP 手机壳质感，挂起后延长显示 4 秒渐隐）
 @property (nonatomic, strong) UIView *shellOutlineView;
 
-// Whether this mini window came from the bottom swipe (first expand uses a fixed 0.70 width ratio)
+// 标记本次是否由“底部上滑”进入迷你小窗（首次点开放大时使用固定 0.70 屏宽比例）
 @property (nonatomic, assign) BOOL useFixedExpandScaleFromBottomGesture;
 
-// Hidden-for-lock-screen flag (restored and refreshed after unlock)
+// 锁屏自动隐藏标记（息屏/锁屏隐藏，解锁后自动恢复显示并刷新 Scene）
 @property (nonatomic, assign) BOOL hiddenForLockScreen;
 
 - (CGRect)hyperLogicalScreenBounds;
@@ -91,7 +89,5 @@
 - (void)hideForLockScreen;
 - (void)restoreAfterUnlock;
 - (void)refreshHostedSceneIfVisible;
-
-- (void)syncHostedSceneToDeviceOrientation;
 
 @end
