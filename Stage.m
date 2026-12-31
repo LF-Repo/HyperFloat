@@ -7,6 +7,7 @@
 - (NSInteger)interfaceOrientation;
 - (void)setInterfaceOrientation:(NSInteger)orientation;
 - (void)setForeground:(BOOL)foreground;
+- (BOOL)isForeground;
 @end
 @interface HSMPresenter : NSObject
 - (UIView *)presentationView;
@@ -15,6 +16,10 @@
 @end
 @interface HSMPresentationManager : NSObject
 - (HSMPresenter *)createPresenterWithIdentifier:(NSString *)identifier;
+@end
+@interface HSMLayerHost : UIView
+- (instancetype)initWithSceneLayer:(id)layer;
+- (instancetype)initWithKeyboardLayer:(id)layer owningScene:(id)scene;
 @end
 @interface FBScene : NSObject
 - (NSString *)identifier;
@@ -75,20 +80,147 @@ static const CGFloat HSMBar = 32.0;
 }
 @end
 
-@interface HSMController : NSObject
-@property (nonatomic, strong) HSMWindow *window;
+// Full-screen keyboard holder: only the lower part takes touches, so windows above it stay usable
+@interface HSMKeyboardView : UIView
+@end
+@implementation HSMKeyboardView
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return self.subviews.count > 0 && point.y > self.bounds.size.height * 0.45;
+}
+@end
+
+static NSArray *HSMLayers(FBScene *scene, id *manager) {
+    id layerManager = nil;
+    id raw = nil;
+    @try {
+        layerManager = [(NSObject *)scene valueForKey:@"layerManager"];
+        raw = [layerManager valueForKey:@"layers"];
+    } @catch (NSException *e) { HSMLog(e.reason ?: @"layer error"); }
+    if (manager) *manager = layerManager;
+    if ([raw isKindOfClass:[NSArray class]]) return raw;
+    if ([raw isKindOfClass:[NSSet class]]) return [(NSSet *)raw allObjects];
+    if ([raw isKindOfClass:[NSOrderedSet class]]) return [(NSOrderedSet *)raw array];
+    return @[];
+}
+
+static NSString *HSMSignature(NSArray *layers) {
+    NSMutableString *out = [NSMutableString string];
+    for (id layer in layers) {
+        NSString *d = [layer description];
+        [out appendString:[d stringByReplacingOccurrencesOfString:@"FBSceneLayer: 0x[0-9a-fA-F]+" withString:@"L"
+                                                          options:NSRegularExpressionSearch
+                                                            range:NSMakeRange(0, d.length)]];
+    }
+    return out;
+}
+
+// One windowed app
+@interface HSMApp : NSObject
+@property (nonatomic, strong) FBScene *scene;
+@property (nonatomic, copy) NSString *bundleID;
 @property (nonatomic, strong) UIView *card;
 @property (nonatomic, strong) UIView *content;
 @property (nonatomic, strong) UIView *handle;
-@property (nonatomic, strong) FBScene *scene;
-@property (nonatomic, strong) HSMPresenter *presenter;
+@property (nonatomic, strong) UIView *cover;
+@property (nonatomic, strong) HSMKeyboardView *keyboard;
 @property (nonatomic, strong) RBSAssertion *assertion;
-@property (nonatomic, strong) NSTimer *timer;
-@property (nonatomic, copy) NSString *bundleID;
+@property (nonatomic, strong) id layerManager;
+@property (nonatomic, copy) NSString *signature;
 @property (nonatomic, assign) CGRect originalFrame;
-@property (nonatomic, assign) NSInteger originalOrientation;
-@property (nonatomic, assign) BOOL swapAxes;
+@property (nonatomic, assign) CGRect sceneFrame;
 @property (nonatomic, assign) CGRect startFrame;
+@property (nonatomic, assign) BOOL swapAxes;
+@property (nonatomic, assign) BOOL minimized;
+@property (nonatomic, assign) BOOL refreshPending;
+@property (nonatomic, assign) BOOL closed;
+@end
+
+@implementation HSMApp
+
+// Window layers go into the card, keyboard layers go onto the full screen
+- (void)rebuild {
+    if (self.closed) return;
+    id manager = nil;
+    NSArray *layers = HSMLayers(self.scene, &manager);
+    if (manager && !self.layerManager) {
+        self.layerManager = manager;
+        [manager addObserver:self forKeyPath:@"layers" options:0 context:NULL];
+    }
+    NSString *signature = HSMSignature(layers);
+    if ([signature isEqualToString:self.signature]) return;
+    self.signature = signature;
+
+    [self.content.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+    [self.keyboard.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+    for (id layer in layers) {
+        BOOL isKeyboard = [[layer description] containsString:@"type: keyboard"];
+        Class cls = NSClassFromString(isKeyboard ? @"_UIKeyboardLayerHostView" : @"_UIContextLayerHostView");
+        HSMLayerHost *host = nil;
+        @try {
+            if (isKeyboard && [cls instancesRespondToSelector:@selector(initWithKeyboardLayer:owningScene:)]) {
+                host = [[cls alloc] initWithKeyboardLayer:layer owningScene:self.scene];
+            } else if ([cls instancesRespondToSelector:@selector(initWithSceneLayer:)]) {
+                host = [[cls alloc] initWithSceneLayer:layer];
+            }
+        } @catch (NSException *e) { HSMLog(e.reason ?: @"host error"); }
+        HSMLog([NSString stringWithFormat:@"layer %@ host=%@", [layer description], NSStringFromClass([host class])]);
+        if (!host) continue;
+        UIView *parent = isKeyboard ? (UIView *)self.keyboard : self.content;
+        host.frame = parent.bounds;
+        host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [parent addSubview:host];
+    }
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.refreshPending) return;
+        self.refreshPending = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            self.refreshPending = NO;
+            [self rebuild];
+        });
+    });
+}
+
+- (void)pushSettings {
+    CGRect frame = self.sceneFrame;
+    [self.scene updateSettingsWithBlock:^(HSMSettings *settings) {
+        [settings setForeground:YES];
+        [settings setFrame:frame];
+    }];
+}
+
+// Gives the app a new real size, so that it lays itself out again
+- (void)applySize {
+    CGSize size = self.content.bounds.size;
+    self.sceneFrame = CGRectMake(0, 0, self.swapAxes ? size.height : size.width, self.swapAxes ? size.width : size.height);
+    [self pushSettings];
+    for (UIView *view in self.content.subviews) {
+        view.transform = CGAffineTransformIdentity;
+        view.frame = self.content.bounds;
+    }
+}
+
+- (void)closeInBackground:(BOOL)background {
+    self.closed = YES;
+    [self.layerManager removeObserver:self forKeyPath:@"layers"];
+    self.layerManager = nil;
+    CGRect frame = self.originalFrame;
+    [self.scene updateSettingsWithBlock:^(HSMSettings *settings) {
+        [settings setFrame:frame];
+        if (background) [settings setForeground:NO];
+    }];
+    [self.assertion invalidate];
+    [self.card removeFromSuperview];
+    [self.keyboard removeFromSuperview];
+}
+
+@end
+
+@interface HSMController : NSObject
+@property (nonatomic, strong) HSMWindow *window;
+@property (nonatomic, strong) NSMutableArray<HSMApp *> *apps;
 @end
 
 @implementation HSMController
@@ -101,8 +233,8 @@ static const CGFloat HSMBar = 32.0;
 }
 
 - (void)install {
-    CGSize s = [UIScreen mainScreen].fixedCoordinateSpace.bounds.size;
-    self.window = [[HSMWindow alloc] initWithFrame:CGRectMake(0, 0, s.width, s.height)];
+    self.apps = [NSMutableArray array];
+    self.window = [[HSMWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if ([scene isKindOfClass:[UIWindowScene class]] && ((UIWindowScene *)scene).screen == [UIScreen mainScreen]) {
             self.window.windowScene = (UIWindowScene *)scene;
@@ -122,29 +254,35 @@ static const CGFloat HSMBar = 32.0;
     [button addTarget:self action:@selector(openFrontApp) forControlEvents:UIControlEventTouchUpInside];
     [self.window.rootViewController.view addSubview:button];
     [self orient];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(orient)
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(rotated)
                                                  name:UIDeviceOrientationDidChangeNotification object:nil];
     [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
+    [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(tick) userInfo:nil repeats:YES];
 }
 
-// The layout is always landscape; only the direction follows the device
+- (void)rotated {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self orient];
+    });
+}
+
+// SpringBoard already rotates its windows; only turn ours if the screen is still portrait
 - (void)orient {
-    CGSize s = [UIScreen mainScreen].fixedCoordinateSpace.bounds.size;
-    CGFloat shortSide = MIN(s.width, s.height), longSide = MAX(s.width, s.height);
-    NSInteger o = [[UIApplication sharedApplication] activeInterfaceOrientation];
+    CGRect b = [UIScreen mainScreen].bounds;
+    BOOL portrait = b.size.width < b.size.height;
     self.window.transform = CGAffineTransformIdentity;
-    self.window.bounds = CGRectMake(0, 0, longSide, shortSide);
-    self.window.center = CGPointMake(shortSide / 2.0, longSide / 2.0);
-    CGFloat angle = (o == UIInterfaceOrientationLandscapeLeft) ? -M_PI_2 : M_PI_2;
-    self.window.transform = CGAffineTransformMakeRotation(angle);
+    self.window.bounds = CGRectMake(0, 0, MAX(b.size.width, b.size.height), MIN(b.size.width, b.size.height));
+    self.window.center = CGPointMake(b.size.width / 2.0, b.size.height / 2.0);
+    if (portrait) self.window.transform = CGAffineTransformMakeRotation(M_PI_2);
     self.window.rootViewController.view.frame = self.window.bounds;
+    HSMLog([NSString stringWithFormat:@"screen %@", NSStringFromCGRect(b)]);
 }
 
 - (void)openFrontApp {
-    if (self.card) return;
     SBApplication *app = [[UIApplication sharedApplication] _accessibilityFrontMostApplication];
     NSString *bundleID = [app bundleIdentifier];
-    if (!bundleID) { HSMLog(@"no front app"); return; }
+    if (!bundleID || self.apps.count >= 3) return;
+    for (HSMApp *item in self.apps) if ([item.bundleID isEqualToString:bundleID]) return;
 
     __block FBScene *found = nil;
     NSString *wanted = [bundleID stringByAppendingString:@"-"];
@@ -153,14 +291,15 @@ static const CGFloat HSMBar = 32.0;
     }];
     if (!found) { HSMLog(@"no scene"); return; }
 
-    self.scene = found;
-    self.bundleID = bundleID;
-    self.originalFrame = [[found settings] frame];
-    self.originalOrientation = [[found settings] interfaceOrientation];
-    self.swapAxes = UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)self.originalOrientation)
-                    && self.originalFrame.size.width < self.originalFrame.size.height;
-    HSMLog([NSString stringWithFormat:@"open %@ frame=%@ orientation=%ld swap=%d", bundleID,
-            NSStringFromCGRect(self.originalFrame), (long)self.originalOrientation, self.swapAxes]);
+    HSMApp *item = [HSMApp new];
+    item.scene = found;
+    item.bundleID = bundleID;
+    item.originalFrame = [[found settings] frame];
+    NSInteger orientation = [[found settings] interfaceOrientation];
+    item.swapAxes = UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)orientation)
+                    && item.originalFrame.size.width < item.originalFrame.size.height;
+    HSMLog([NSString stringWithFormat:@"open %@ frame=%@ orientation=%ld", bundleID,
+            NSStringFromCGRect(item.originalFrame), (long)orientation]);
 
     int pid = [[app processState] pid];
     if (pid > 0) {
@@ -168,139 +307,182 @@ static const CGFloat HSMBar = 32.0;
         id attribute = [NSClassFromString(@"RBSDomainAttribute") attributeWithDomain:@"com.apple.frontboard"
                                                                                name:@"Workspace-ForegroundFocal"];
         if (target && attribute) {
-            self.assertion = [[NSClassFromString(@"RBSAssertion") alloc] initWithExplanation:@"StageProto"
+            item.assertion = [[NSClassFromString(@"RBSAssertion") alloc] initWithExplanation:@"StageProto"
                                                                                      target:target
                                                                                  attributes:@[attribute]];
             NSError *error = nil;
-            if (![self.assertion acquireWithError:&error]) HSMLog([error description] ?: @"assertion failed");
+            if (![item.assertion acquireWithError:&error]) HSMLog([error description] ?: @"assertion failed");
         }
     }
 
     if ([[UIApplication sharedApplication] respondsToSelector:@selector(_simulateHomeButtonPress)]) {
         [[UIApplication sharedApplication] _simulateHomeButtonPress];
     }
-    [self orient];
-    [self buildCard];
+    [self buildCard:item];
+    [self.apps addObject:item];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self attach];
+        if (item.closed) return;
+        [item applySize];
+        [item rebuild];
     });
 }
 
-- (void)buildCard {
-    self.card = [[UIView alloc] initWithFrame:CGRectMake(192, 80, 640, 512 + HSMBar)];
-    self.card.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1.0];
-    self.card.layer.cornerRadius = 12;
-    self.card.clipsToBounds = YES;
+- (UIButton *)barButton:(NSString *)title x:(CGFloat)x action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.frame = CGRectMake(x, 0, 44, HSMBar);
+    button.tintColor = [UIColor whiteColor];
+    [button setTitle:title forState:UIControlStateNormal];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
 
-    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 640, HSMBar)];
+- (void)buildCard:(HSMApp *)item {
+    CGFloat step = self.apps.count * 48.0;
+    item.card = [[UIView alloc] initWithFrame:CGRectMake(190 + step, 60 + step, 600, 440 + HSMBar)];
+    item.card.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1.0];
+    item.card.layer.cornerRadius = 12;
+    item.card.clipsToBounds = YES;
+
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 600, HSMBar)];
     bar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [bar addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(move:)]];
-    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-    close.frame = CGRectMake(0, 0, 44, HSMBar);
-    [close setTitle:@"\u2715" forState:UIControlStateNormal];
-    [close addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
-    [bar addSubview:close];
-    [self.card addSubview:bar];
+    [bar addSubview:[self barButton:@"\u2715" x:0 action:@selector(closeTapped:)]];
+    [bar addSubview:[self barButton:@"\u2212" x:44 action:@selector(minimizeTapped:)]];
+    [item.card addSubview:bar];
 
-    self.content = [[UIView alloc] initWithFrame:CGRectMake(0, HSMBar, 640, 512)];
-    self.content.clipsToBounds = YES;
-    [self.card addSubview:self.content];
+    item.content = [[UIView alloc] initWithFrame:CGRectMake(0, HSMBar, 600, 440)];
+    item.content.clipsToBounds = YES;
+    [item.card addSubview:item.content];
 
-    self.handle = [[UIView alloc] initWithFrame:CGRectMake(640 - 36, 512 + HSMBar - 36, 36, 36)];
-    self.handle.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.35];
-    self.handle.layer.cornerRadius = 10;
-    [self.handle addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(resize:)]];
-    [self.card addSubview:self.handle];
+    item.handle = [[UIView alloc] initWithFrame:CGRectMake(600 - 36, 440 + HSMBar - 36, 36, 36)];
+    item.handle.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.5];
+    item.handle.layer.cornerRadius = 10;
+    [item.handle addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(resize:)]];
+    [item.card addSubview:item.handle];
 
-    [self.window.rootViewController.view addSubview:self.card];
+    UIView *root = self.window.rootViewController.view;
+    item.keyboard = [[HSMKeyboardView alloc] initWithFrame:root.bounds];
+    [root addSubview:item.card];
+    [root addSubview:item.keyboard];
 }
 
-// Gives the app a new real size, so that it lays itself out again
-- (void)applySize {
-    CGSize size = self.content.bounds.size;
-    CGRect frame = CGRectMake(0, 0, self.swapAxes ? size.height : size.width, self.swapAxes ? size.width : size.height);
-    [self.scene updateSettingsWithBlock:^(HSMSettings *settings) {
-        [settings setForeground:YES];
-        [settings setFrame:frame];
+- (HSMApp *)appForView:(UIView *)view {
+    for (HSMApp *item in self.apps) if ([view isDescendantOfView:item.card]) return item;
+    return nil;
+}
+
+- (void)raise:(HSMApp *)item {
+    UIView *root = self.window.rootViewController.view;
+    [root bringSubviewToFront:item.card];
+    for (HSMApp *other in self.apps) [root bringSubviewToFront:other.keyboard];
+}
+
+// Thumbnails are the same live views, scaled down and stacked on the left
+- (void)layoutThumbnails {
+    CGFloat y = 96;
+    for (HSMApp *item in self.apps) {
+        if (!item.minimized) continue;
+        CGFloat scale = 150.0 / item.card.bounds.size.width;
+        CGFloat height = item.card.bounds.size.height * scale;
+        item.card.transform = CGAffineTransformMakeScale(scale, scale);
+        item.card.center = CGPointMake(8 + 75, y + height / 2.0);
+        y += height + 12;
+    }
+}
+
+- (void)minimizeTapped:(UIButton *)sender {
+    HSMApp *item = [self appForView:sender];
+    if (!item) return;
+    item.startFrame = item.card.frame;
+    item.minimized = YES;
+    item.keyboard.hidden = YES;
+    item.cover = [[UIView alloc] initWithFrame:item.card.bounds];
+    [item.cover addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(restore:)]];
+    [item.card addSubview:item.cover];
+    [UIView animateWithDuration:0.25 animations:^{ [self layoutThumbnails]; }];
+}
+
+- (void)restore:(UITapGestureRecognizer *)tap {
+    HSMApp *item = [self appForView:tap.view];
+    if (!item) return;
+    item.minimized = NO;
+    item.keyboard.hidden = NO;
+    [item.cover removeFromSuperview];
+    item.cover = nil;
+    [self raise:item];
+    [UIView animateWithDuration:0.25 animations:^{
+        item.card.transform = CGAffineTransformIdentity;
+        item.card.frame = item.startFrame;
+        [self layoutThumbnails];
     }];
-    UIView *view = [self.presenter presentationView];
-    view.transform = CGAffineTransformIdentity;
-    view.frame = self.content.bounds;
-    HSMLog([NSString stringWithFormat:@"size %@ scene=%@ view=%@", NSStringFromCGSize(size),
-            NSStringFromCGRect(frame), NSStringFromCGRect(view.bounds)]);
-}
-
-- (void)attach {
-    if (!self.card) return;
-    self.presenter = [[self.scene uiPresentationManager] createPresenterWithIdentifier:@"stageproto"];
-    [self.presenter activate];
-    UIView *view = [self.presenter presentationView];
-    if (!view) { HSMLog(@"no presentation view"); [self close:YES]; return; }
-    [self.content addSubview:view];
-    [self applySize];
-    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(checkFront) userInfo:nil repeats:YES];
-}
-
-// The user opened the same app full screen: give it back
-- (void)checkFront {
-    SBApplication *app = [[UIApplication sharedApplication] _accessibilityFrontMostApplication];
-    if ([[app bundleIdentifier] isEqualToString:self.bundleID]) [self close:NO];
 }
 
 - (void)move:(UIPanGestureRecognizer *)pan {
-    if (pan.state == UIGestureRecognizerStateBegan) self.startFrame = self.card.frame;
-    CGPoint t = [pan translationInView:self.card.superview];
-    CGRect f = CGRectOffset(self.startFrame, t.x, t.y);
-    CGSize limit = self.card.superview.bounds.size;
+    HSMApp *item = [self appForView:pan.view];
+    if (!item) return;
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        item.startFrame = item.card.frame;
+        [self raise:item];
+    }
+    CGPoint t = [pan translationInView:item.card.superview];
+    CGRect f = CGRectOffset(item.startFrame, t.x, t.y);
+    CGSize limit = item.card.superview.bounds.size;
     f.origin.x = MAX(0, MIN(f.origin.x, limit.width - f.size.width));
     f.origin.y = MAX(0, MIN(f.origin.y, limit.height - f.size.height));
-    self.card.frame = f;
+    item.card.frame = f;
 }
 
 // Stretch while dragging, re-layout on release
 - (void)resize:(UIPanGestureRecognizer *)pan {
-    if (pan.state == UIGestureRecognizerStateBegan) self.startFrame = self.card.frame;
-    CGPoint t = [pan translationInView:self.card.superview];
-    CGRect f = self.startFrame;
-    CGSize limit = self.card.superview.bounds.size;
+    HSMApp *item = [self appForView:pan.view];
+    if (!item) return;
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        item.startFrame = item.card.frame;
+        [self raise:item];
+    }
+    CGPoint t = [pan translationInView:item.card.superview];
+    CGRect f = item.startFrame;
+    CGSize limit = item.card.superview.bounds.size;
     f.size.width = MAX(320, MIN(f.size.width + t.x, limit.width - f.origin.x));
     f.size.height = MAX(240, MIN(f.size.height + t.y, limit.height - f.origin.y));
-    self.card.frame = f;
-    self.content.frame = CGRectMake(0, HSMBar, f.size.width, f.size.height - HSMBar);
-    self.handle.frame = CGRectMake(f.size.width - 36, f.size.height - 36, 36, 36);
-
-    UIView *view = [self.presenter presentationView];
-    CGSize old = view.bounds.size;
-    if (old.width > 0 && old.height > 0) {
-        view.center = CGPointMake(self.content.bounds.size.width / 2.0, self.content.bounds.size.height / 2.0);
-        view.transform = CGAffineTransformMakeScale(self.content.bounds.size.width / old.width,
-                                                    self.content.bounds.size.height / old.height);
+    item.card.frame = f;
+    item.content.frame = CGRectMake(0, HSMBar, f.size.width, f.size.height - HSMBar);
+    item.handle.frame = CGRectMake(f.size.width - 36, f.size.height - 36, 36, 36);
+    CGSize now = item.content.bounds.size;
+    for (UIView *view in item.content.subviews) {
+        CGSize old = view.bounds.size;
+        if (old.width <= 0 || old.height <= 0) continue;
+        view.center = CGPointMake(now.width / 2.0, now.height / 2.0);
+        view.transform = CGAffineTransformMakeScale(now.width / old.width, now.height / old.height);
     }
-    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) [self applySize];
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) [item applySize];
 }
 
-- (void)closeTapped {
-    [self close:YES];
+- (void)closeTapped:(UIButton *)sender {
+    [self close:[self appForView:sender] background:YES];
 }
 
-// Always restores the app's own size; sends it to the background unless it is now full screen
-- (void)close:(BOOL)background {
-    [self.timer invalidate];
-    self.timer = nil;
-    CGRect frame = self.originalFrame;
-    [self.scene updateSettingsWithBlock:^(HSMSettings *settings) {
-        [settings setFrame:frame];
-        if (background) [settings setForeground:NO];
-    }];
-    [self.presenter invalidate];
-    self.presenter = nil;
-    [self.assertion invalidate];
-    self.assertion = nil;
-    [self.card removeFromSuperview];
-    self.card = nil;
-    self.scene = nil;
-    self.bundleID = nil;
-    HSMLog(@"closed");
+- (void)close:(HSMApp *)item background:(BOOL)background {
+    if (!item) return;
+    [item closeInBackground:background];
+    [self.apps removeObject:item];
+    [self layoutThumbnails];
+}
+
+// Gives back an app opened full screen, and re-applies settings that iPadOS has reset
+- (void)tick {
+    NSString *front = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
+    for (HSMApp *item in [self.apps copy]) {
+        if (CGRectIsEmpty(item.sceneFrame) || item.content.subviews.count == 0) {
+            [item rebuild];
+            continue;
+        }
+        if ([item.bundleID isEqualToString:front]) {
+            [self close:item background:NO];
+        } else if (![[item.scene settings] isForeground] || !CGRectEqualToRect([[item.scene settings] frame], item.sceneFrame)) {
+            [item pushSettings];
+        }
+    }
 }
 
 @end
