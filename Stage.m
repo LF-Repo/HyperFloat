@@ -159,6 +159,13 @@ static NSString *HSMSignature(NSArray *layers) {
     return out;
 }
 
+// The one spring used for every movement
+static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
+    [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                     animations:changes completion:done];
+}
+
 // One windowed app
 @interface HSMApp : NSObject
 @property (nonatomic, strong) FBScene *scene;
@@ -174,6 +181,7 @@ static NSString *HSMSignature(NSArray *layers) {
 @property (nonatomic, assign) CGRect originalFrame;
 @property (nonatomic, assign) CGRect sceneFrame;
 @property (nonatomic, assign) CGRect startFrame;
+@property (nonatomic, assign) CGRect restoreFrame;
 @property (nonatomic, assign) BOOL swapAxes;
 @property (nonatomic, assign) BOOL minimized;
 @property (nonatomic, assign) BOOL refreshPending;
@@ -278,14 +286,23 @@ static NSString *HSMSignature(NSArray *layers) {
     self.closed = YES;
     [self.layerManager removeObserver:self forKeyPath:@"layers"];
     self.layerManager = nil;
+    FBScene *scene = self.scene;
+    RBSAssertion *assertion = self.assertion;
+    UIView *card = self.card;
     CGRect frame = self.originalFrame;
-    [self.scene updateSettingsWithBlock:^(HSMSettings *settings) {
-        [settings setFrame:frame];
-        if (background) [settings setForeground:NO];
-    }];
-    [self.assertion invalidate];
-    [self.card removeFromSuperview];
+    card.userInteractionEnabled = NO;
     [self.keyboard removeFromSuperview];
+    HSMAnimate(^{
+        card.alpha = 0;
+        card.transform = CGAffineTransformScale(card.transform, 0.85, 0.85);
+    }, ^(BOOL finished) {
+        [scene updateSettingsWithBlock:^(HSMSettings *settings) {
+            [settings setFrame:frame];
+            if (background) [settings setForeground:NO];
+        }];
+        [assertion invalidate];
+        [card removeFromSuperview];
+    });
 }
 
 @end
@@ -407,13 +424,26 @@ static NSString *HSMSignature(NSArray *layers) {
 }
 
 - (void)showButton {
+    if (self.button.hidden) {
+        self.button.alpha = 0;
+        self.button.transform = CGAffineTransformMakeTranslation(50, 0);
+    }
     self.button.hidden = NO;
+    HSMAnimate(^{
+        self.button.alpha = 1;
+        self.button.transform = CGAffineTransformIdentity;
+    }, nil);
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideButton) object:nil];
     [self performSelector:@selector(hideButton) withObject:nil afterDelay:HSMPref(@"hideDelay", 4)];
 }
 
 - (void)hideButton {
-    self.button.hidden = YES;
+    HSMAnimate(^{
+        self.button.alpha = 0;
+        self.button.transform = CGAffineTransformMakeTranslation(50, 0);
+    }, ^(BOOL finished) {
+        if (self.button.alpha == 0) self.button.hidden = YES;
+    });
 }
 
 - (void)openFrontApp {
@@ -423,7 +453,8 @@ static NSString *HSMSignature(NSArray *layers) {
 }
 
 - (SBApplication *)application:(NSString *)bundleID {
-    return [[NSClassFromString(@"SBApplicationController") sharedInstance] applicationWithBundleIdentifier:bundleID];
+    id controller = [NSClassFromString(@"SBApplicationController") sharedInstance];
+    return [controller applicationWithBundleIdentifier:bundleID];
 }
 
 - (HSMApp *)itemFor:(NSString *)bundleID {
@@ -434,7 +465,8 @@ static NSString *HSMSignature(NSArray *layers) {
 - (FBScene *)sceneFor:(NSString *)bundleID {
     __block FBScene *found = nil;
     NSString *wanted = [bundleID stringByAppendingString:@"-"];
-    [[NSClassFromString(@"FBSceneManager") sharedInstance] enumerateScenesWithBlock:^(FBScene *scene) {
+    id manager = [NSClassFromString(@"FBSceneManager") sharedInstance];
+    [manager enumerateScenesWithBlock:^(FBScene *scene) {
         if (!found && [[scene identifier] containsString:wanted]) found = scene;
     }];
     return found;
@@ -622,12 +654,33 @@ static NSString *HSMSignature(NSArray *layers) {
     [self.menu addSubview:battery];
 
     [root addSubview:self.menu];
+    [self appear:self.menu];
     [self performSelector:@selector(hideMenu) withObject:nil afterDelay:HSMPref(@"hideDelay", 4)];
+}
+
+- (void)appear:(UIView *)view {
+    view.alpha = 0;
+    view.transform = CGAffineTransformMakeTranslation(0, -20);
+    HSMAnimate(^{
+        view.alpha = 1;
+        view.transform = CGAffineTransformIdentity;
+    }, nil);
+}
+
+- (void)vanish:(UIView *)view {
+    if (!view) return;
+    view.userInteractionEnabled = NO;
+    HSMAnimate(^{
+        view.alpha = 0;
+        view.transform = CGAffineTransformMakeTranslation(0, -20);
+    }, ^(BOOL finished) {
+        [view removeFromSuperview];
+    });
 }
 
 - (void)toggleTiles {
     if (self.tiles) {
-        [self.tiles removeFromSuperview];
+        [self vanish:self.tiles];
         self.tiles = nil;
         return;
     }
@@ -647,12 +700,13 @@ static NSString *HSMSignature(NSArray *layers) {
         [self.tiles addSubview:button];
     }
     [self.window.rootViewController.view addSubview:self.tiles];
+    [self appear:self.tiles];
 }
 
 - (void)hideMenu {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideMenu) object:nil];
-    [self.menu removeFromSuperview];
-    [self.tiles removeFromSuperview];
+    [self vanish:self.menu];
+    [self vanish:self.tiles];
     self.menu = nil;
     self.tiles = nil;
 }
@@ -666,9 +720,8 @@ static NSString *HSMSignature(NSArray *layers) {
         [self openBundle:front goHome:YES frame:f];
     } else if (item) {
         [self restoreItem:item];
-        [self layout:item frame:f];
-        [item applySize];
         [self raise:item];
+        [self animate:item to:f];
     }
 }
 
@@ -694,6 +747,11 @@ static NSString *HSMSignature(NSArray *layers) {
     [bar addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(move:)]];
     [bar addSubview:[self barButton:@"\u2715" x:0 action:@selector(closeTapped:)]];
     [bar addSubview:[self barButton:@"\u2212" x:44 action:@selector(minimizeTapped:)]];
+    [bar addSubview:[self barButton:@"\u2922" x:88 action:@selector(fullScreenTapped:)]];
+    UITapGestureRecognizer *twice = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(barDoubleTapped:)];
+    twice.numberOfTapsRequired = 2;
+    twice.cancelsTouchesInView = NO;
+    [bar addGestureRecognizer:twice];
     [item.card addSubview:bar];
 
     item.content = [[UIView alloc] initWithFrame:CGRectMake(0, HSMBar, w, 440)];
@@ -746,14 +804,14 @@ static NSString *HSMSignature(NSArray *layers) {
 
 - (void)showThumbnails {
     self.thumbnailsHidden = NO;
-    [UIView animateWithDuration:0.25 animations:^{ [self layoutThumbnails]; }];
+    HSMAnimate(^{ [self layoutThumbnails]; }, nil);
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideThumbnails) object:nil];
     [self performSelector:@selector(hideThumbnails) withObject:nil afterDelay:HSMPref(@"hideDelay", 4)];
 }
 
 - (void)hideThumbnails {
     self.thumbnailsHidden = YES;
-    [UIView animateWithDuration:0.25 animations:^{ [self layoutThumbnails]; }];
+    HSMAnimate(^{ [self layoutThumbnails]; }, nil);
 }
 
 - (void)edgeHeld:(UILongPressGestureRecognizer *)hold {
@@ -787,11 +845,11 @@ static NSString *HSMSignature(NSArray *layers) {
     item.keyboard.hidden = NO;
     [item.cover removeFromSuperview];
     item.cover = nil;
-    [UIView animateWithDuration:0.25 animations:^{
+    HSMAnimate(^{
         item.card.transform = CGAffineTransformIdentity;
         item.card.frame = item.startFrame;
         [self layoutThumbnails];
-    }];
+    }, nil);
 }
 
 - (void)move:(UIPanGestureRecognizer *)pan {
@@ -804,18 +862,18 @@ static NSString *HSMSignature(NSArray *layers) {
     CGPoint t = [pan translationInView:item.card.superview];
     CGRect f = CGRectOffset(item.startFrame, t.x, t.y);
     CGSize limit = item.card.superview.bounds.size;
-    f.origin.x = MAX(0, MIN(f.origin.x, limit.width - f.size.width));
-    f.origin.y = MAX(0, MIN(f.origin.y, limit.height - f.size.height));
+    f.origin.x = MAX(150 - f.size.width, MIN(f.origin.x, limit.width - 60));
+    f.origin.y = MAX(0, MIN(f.origin.y, limit.height - HSMBar));
     item.card.frame = f;
     if (pan.state == UIGestureRecognizerStateEnded) {
         CGPoint p = [pan locationInView:item.card.superview];
-        BOOL left = p.x < 30, right = p.x > limit.width - 30, up = p.y < 90, down = p.y > limit.height - 90;
+        BOOL left = p.x < 12, right = p.x > limit.width - 12, up = p.y < 90, down = p.y > limit.height - 90;
         NSInteger tile = -1;
         if (left) tile = up ? 2 : (down ? 4 : 0);
         else if (right) tile = up ? 3 : (down ? 5 : 1);
         if (tile >= 0) {
-            [self layout:item frame:[self tileFrame:tile]];
-            [item applySize];
+            item.restoreFrame = item.startFrame;
+            [self animate:item to:[self tileFrame:tile]];
         }
     }
 }
@@ -831,8 +889,8 @@ static NSString *HSMSignature(NSArray *layers) {
     CGPoint t = [pan translationInView:item.card.superview];
     CGRect f = item.startFrame;
     CGSize limit = item.card.superview.bounds.size;
-    f.size.width = MAX(320, MIN(f.size.width + t.x, limit.width - f.origin.x));
-    f.size.height = MAX(240, MIN(f.size.height + t.y, limit.height - f.origin.y));
+    f.size.width = MAX(320, MIN(f.size.width + t.x, limit.width));
+    f.size.height = MAX(240, MIN(f.size.height + t.y, limit.height));
     [self layout:item frame:f];
     CGSize now = item.content.bounds.size;
     for (UIView *view in item.content.subviews) {
@@ -842,6 +900,60 @@ static NSString *HSMSignature(NSArray *layers) {
         view.transform = CGAffineTransformMakeScale(now.width / old.width, now.height / old.height);
     }
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) [item applySize];
+}
+
+// Moves a window smoothly, then lets the app lay out at its new size
+- (void)animate:(HSMApp *)item to:(CGRect)f {
+    HSMAnimate(^{
+        [self layout:item frame:f];
+        CGSize now = item.content.bounds.size;
+        for (UIView *view in item.content.subviews) {
+            CGSize old = view.bounds.size;
+            if (old.width <= 0 || old.height <= 0) continue;
+            view.center = CGPointMake(now.width / 2.0, now.height / 2.0);
+            view.transform = CGAffineTransformMakeScale(now.width / old.width, now.height / old.height);
+        }
+    }, ^(BOOL finished) {
+        if (!item.closed) [item applySize];
+    });
+}
+
+// Fill the screen, or go back to the earlier size
+- (void)barDoubleTapped:(UITapGestureRecognizer *)tap {
+    HSMApp *item = [self appForView:tap.view];
+    if (!item || item.minimized || [tap locationInView:tap.view].x < 132) return;
+    [self raise:item];
+    CGRect full = [self tileFrame:6];
+    if (CGRectEqualToRect(item.card.frame, full) && !CGRectIsEmpty(item.restoreFrame)) {
+        [self animate:item to:item.restoreFrame];
+    } else {
+        item.restoreFrame = item.card.frame;
+        [self animate:item to:full];
+    }
+}
+
+// Grow to the whole screen, then hand the app back to iPadOS
+- (void)fullScreenTapped:(UIButton *)sender {
+    HSMApp *item = [self appForView:sender];
+    if (!item) return;
+    NSString *bundleID = item.bundleID;
+    [self raise:item];
+    item.ready = NO;  // stops the watcher from shrinking the app again
+    item.card.userInteractionEnabled = NO;
+    CGRect original = item.originalFrame;
+    [item.scene updateSettingsWithBlock:^(HSMSettings *settings) { [settings setFrame:original]; }];
+    self.busyUntil = CFAbsoluteTimeGetCurrent() + 2.5;
+    self.lastFront = bundleID;
+    self.pendingFront = nil;
+    HSMAnimate(^{
+        item.card.frame = self.window.bounds;
+        item.card.layer.cornerRadius = 0;
+    }, ^(BOOL finished) {
+        [[UIApplication sharedApplication] launchApplicationWithIdentifier:bundleID suspended:NO];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self close:item background:NO];
+        });
+    });
 }
 
 - (void)closeTapped:(UIButton *)sender {
