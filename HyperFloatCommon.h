@@ -16,6 +16,20 @@ extern NSInteger g_maxWindows;
 extern BOOL g_switcherLongPressEnabled;
 extern BOOL g_iconMenuEnabled;
 
+typedef NS_ENUM(NSInteger, HFNotifHoldMode) {
+    HFNotifHoldModeOff               = 0, // 关闭
+    HFNotifHoldModeLongPressOnly     = 1, // 仅长按
+    HFNotifHoldModeHoldPullRelease   = 2, // 长按并下拉松手打开
+    HFNotifHoldModeHoldPullImmediate = 3, // 长按并下拉直接打开
+    HFNotifHoldModeSwipeDownDirect   = 4, // 下滑直接打开（仅横幅通知）
+};
+
+extern BOOL g_notifMiniWindow;
+extern BOOL g_notifBannerTapEnabled;
+extern NSInteger g_notifBannerHoldMode;
+extern BOOL g_notifNCTapEnabled;
+extern NSInteger g_notifNCHoldMode;
+
 extern CGFloat g_cornerRadius;
 extern CGFloat g_miniWindowWidth;
 extern BOOL g_blurBackgroundEnabled;
@@ -102,6 +116,12 @@ static inline void HFReloadPreferences(void) {
     g_maxWindows                = HFPrefInt(prefs,   HF_KEY_MAX_WINDOWS,         4,    1,    8);
     g_switcherLongPressEnabled  = HFPrefBool(prefs,  HF_KEY_SWITCHER_LONGPRESS,  YES);
     g_iconMenuEnabled           = HFPrefBool(prefs,  HF_KEY_ICON_MENU_ENABLED,   YES);
+
+    g_notifMiniWindow           = HFPrefBool(prefs,  HF_KEY_NOTIF_MINI_WINDOW,      NO);
+    g_notifBannerTapEnabled     = HFPrefBool(prefs,  HF_KEY_NOTIF_BANNER_TAP,       NO);
+    g_notifBannerHoldMode       = HFPrefInt(prefs,   HF_KEY_NOTIF_BANNER_HOLD_MODE, HFNotifHoldModeHoldPullRelease, 0, 4);
+    g_notifNCTapEnabled         = HFPrefBool(prefs,  HF_KEY_NOTIF_NC_TAP,           NO);
+    g_notifNCHoldMode           = HFPrefInt(prefs,   HF_KEY_NOTIF_NC_HOLD_MODE,     HFNotifHoldModeHoldPullRelease, 0, 3);
 
     g_cornerRadius              = HFPrefFloat(prefs, HF_KEY_CORNER_RADIUS,       28.0, 0.0,  40.0);
     g_miniWindowWidth           = HFPrefFloat(prefs, HF_KEY_MINI_WINDOW_WIDTH,   110.0, 60.0, 200.0);

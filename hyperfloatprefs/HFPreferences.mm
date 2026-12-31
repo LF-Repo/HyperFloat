@@ -22,6 +22,12 @@ NSDictionary *HFBundleDefaultPreferences(void) {
         HF_KEY_SWITCHER_LONGPRESS:   @YES,
         HF_KEY_ICON_MENU_ENABLED:    @YES,
 
+        HF_KEY_NOTIF_MINI_WINDOW:      @NO,
+        HF_KEY_NOTIF_BANNER_TAP:       @NO,
+        HF_KEY_NOTIF_BANNER_HOLD_MODE: @2,
+        HF_KEY_NOTIF_NC_TAP:           @NO,
+        HF_KEY_NOTIF_NC_HOLD_MODE:     @2,
+
         HF_KEY_CORNER_RADIUS:        @28,
         HF_KEY_MINI_WINDOW_WIDTH:    @110,
         HF_KEY_BLUR_BACKGROUND:      @YES,

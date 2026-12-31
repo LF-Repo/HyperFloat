@@ -753,6 +753,122 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
 @end
 
 // ═══════════════════════════════════════════════════════════════
+// 子页面 4: 通知打开小窗（横幅通知 + 通知中心独立配置）
+// ═══════════════════════════════════════════════════════════════
+
+static NSString *HFNotifHoldModeLabel(NSInteger mode) {
+    switch (mode) {
+        case 1: return @"仅长按";
+        case 2: return @"长按并下拉松手打开";
+        case 3: return @"长按并下拉直接打开";
+        case 4: return @"下滑直接打开";
+        default: return @"关闭";
+    }
+}
+
+@interface HFNotificationFloatSettingsController : UIViewController
+@property (nonatomic, strong) UITableView *table;
+@property (nonatomic, strong) HFSettingsTableCoordinator *coord;
+@end
+
+@implementation HFNotificationFloatSettingsController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"通知打开小窗";
+    self.coord = [HFSettingsTableCoordinator new];
+    __weak HFNotificationFloatSettingsController *weak = self;
+    self.coord.toggleChanged = ^(NSString *key, BOOL on) {
+        HFNotificationFloatSettingsController *o = weak;
+        if (!o) return;
+        HFBundleWritePreference(key, @(on));
+        [o reloadValues];
+    };
+    self.coord.selection = ^(NSString *idf) {
+        HFNotificationFloatSettingsController *o = weak;
+        if (!o) return;
+        if ([idf isEqualToString:@"notifWindowStyle"]) {
+            HFValueSelectController *vc = [HFValueSelectController new];
+            vc.key = HF_KEY_NOTIF_MINI_WINDOW;
+            vc.titleText = @"默认浮窗形态";
+            vc.values = @[@0, @1];
+            vc.labels = @[@"展开浮窗 (默认)", @"迷你小窗"];
+            vc.currentValue = 0;
+            [o.navigationController pushViewController:vc animated:YES];
+        } else if ([idf isEqualToString:@"bannerHoldMode"]) {
+            HFValueSelectController *vc = [HFValueSelectController new];
+            vc.key = HF_KEY_NOTIF_BANNER_HOLD_MODE;
+            vc.titleText = @"横幅手势触发方式";
+            vc.values = @[@0, @1, @2, @3, @4];
+            vc.labels = @[@"关闭", @"仅长按", @"长按并下拉松手打开 (默认)", @"长按并下拉直接打开", @"下滑直接打开"];
+            vc.currentValue = 2;
+            [o.navigationController pushViewController:vc animated:YES];
+        } else if ([idf isEqualToString:@"ncHoldMode"]) {
+            HFValueSelectController *vc = [HFValueSelectController new];
+            vc.key = HF_KEY_NOTIF_NC_HOLD_MODE;
+            vc.titleText = @"通知中心长按触发方式";
+            vc.values = @[@0, @1, @2, @3];
+            vc.labels = @[@"关闭", @"仅长按", @"长按并下拉松手打开 (默认)", @"长按并下拉直接打开"];
+            vc.currentValue = 2;
+            [o.navigationController pushViewController:vc animated:YES];
+        }
+    };
+    self.table = HFCreateTable(self, self.coord);
+    [self reloadValues];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadValues];
+}
+
+- (void)reloadValues {
+    NSDictionary *p = HFBundleReadPreferences();
+    BOOL miniMode = [p[HF_KEY_NOTIF_MINI_WINDOW] boolValue];
+    BOOL bannerTap = [p[HF_KEY_NOTIF_BANNER_TAP] boolValue];
+    NSInteger bannerHold = [p[HF_KEY_NOTIF_BANNER_HOLD_MODE] integerValue];
+    BOOL ncTap = [p[HF_KEY_NOTIF_NC_TAP] boolValue];
+    NSInteger ncHold = [p[HF_KEY_NOTIF_NC_HOLD_MODE] integerValue];
+
+    NSMutableDictionary *rowStyle = [HFRow(@"notifWindowStyle", @"默认浮窗形态",
+        @"从通知拉起时默认使用的浮窗尺寸", @"macwindow", 52, NO, YES) mutableCopy];
+    rowStyle[@"value"] = miniMode ? @"迷你小窗" : @"展开浮窗";
+
+    NSMutableDictionary *rowBannerTap = [HFRow(@"bannerTap", @"点击直接以小窗打开",
+        @"轻点顶部横幅通知直接以浮窗打开", @"hand.tap", 50, NO, NO) mutableCopy];
+    rowBannerTap[@"hfToggle"] = @(bannerTap);
+    rowBannerTap[@"hfPrefKey"] = HF_KEY_NOTIF_BANNER_TAP;
+
+    NSMutableDictionary *rowBannerHold = [HFRow(@"bannerHoldMode", @"长按/下滑触发方式",
+        @"支持下滑直接打开，上滑收起与长按预览互不冲突", @"hand.point.up.left", 52, NO, YES) mutableCopy];
+    rowBannerHold[@"value"] = HFNotifHoldModeLabel(bannerHold);
+
+    NSMutableDictionary *rowNCTap = [HFRow(@"ncTap", @"点击直接以小窗打开",
+        @"点击堆叠通知组仍走原生展开，展开后生效", @"hand.tap", 50, NO, NO) mutableCopy];
+    rowNCTap[@"hfToggle"] = @(ncTap);
+    rowNCTap[@"hfPrefKey"] = HF_KEY_NOTIF_NC_TAP;
+
+    NSMutableDictionary *rowNCHold = [HFRow(@"ncHoldMode", @"长按触发方式",
+        @"长按 0.25s 抓取后下拉，不干扰列表正常滚动", @"hand.point.up.left", 52, NO, YES) mutableCopy];
+    rowNCHold[@"value"] = HFNotifHoldModeLabel(ncHold);
+
+    self.coord.sections = @[
+        @[rowStyle],
+        @[rowBannerTap, rowBannerHold],
+        @[rowNCTap, rowNCHold],
+    ];
+    self.coord.headers = @[@"通用设置", @"横幅通知", @"通知中心"];
+    self.coord.footers = @[
+        @"锁屏状态下不会触发；目标 App 已处于全屏前台时自动跳过拦截。",
+        @"横幅通知与通知中心可分别独立配置点击和长按触发方式。",
+        @"触发后自动收起横幅或通知中心，并优先尝试直达对应通知页面。",
+    ];
+    [self.table reloadData];
+}
+
+@end
+
+// ═══════════════════════════════════════════════════════════════
 // 大类子页面（主页入口点击进入，数据由主控制器按分组提供）
 // ═══════════════════════════════════════════════════════════════
 
@@ -949,9 +1065,17 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     rowGesture[@"hfToggle"] = @([p[HF_KEY_GESTURE_ENABLED] boolValue]);
     rowGesture[@"hfPrefKey"] = HF_KEY_GESTURE_ENABLED;
 
+    BOOL notifAnyOn = [p[HF_KEY_NOTIF_BANNER_TAP] boolValue]
+                   || [p[HF_KEY_NOTIF_BANNER_HOLD_MODE] integerValue] > 0
+                   || [p[HF_KEY_NOTIF_NC_TAP] boolValue]
+                   || [p[HF_KEY_NOTIF_NC_HOLD_MODE] integerValue] > 0;
+    NSMutableDictionary *rowNotifFloat = [HFRow(@"notifFloat", @"通知打开小窗",
+        @"横幅通知与通知中心点击/长按拉起浮窗", @"bell.badge", 52, NO, YES) mutableCopy];
+    rowNotifFloat[@"value"] = notifAnyOn ? @"已开启" : @"已关闭";
+
     // ── 各分组装配（按新分类整理） ──
     NSArray *windowSec     = @[rowSingle, rowMax, rowFreeResize, rowSide, rowDisableBottomQuickClose, rowTapTopSideMini, rowFlingTopCornerMini];
-    NSArray *invokeSec     = @[rowGesture, rowSwitcher, rowIconMenu, rowMenu];
+    NSArray *invokeSec     = @[rowNotifFloat, rowGesture, rowSwitcher, rowIconMenu, rowMenu];
     NSArray *appearanceSec = @[rowCR, rowMW, rowBlur, rowKbd];
     NSArray *customizeSec  = @[rowTouchZones, rowPillEditor];
 
@@ -1113,6 +1237,9 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
         [HFNavCtrl(self) pushViewController:vc animated:YES];
     } else if ([idf isEqual:@"pillEditor"]) {
         HFPillEditorController *vc = [HFPillEditorController new];
+        [HFNavCtrl(self) pushViewController:vc animated:YES];
+    } else if ([idf isEqual:@"notifFloat"]) {
+        HFNotificationFloatSettingsController *vc = [HFNotificationFloatSettingsController new];
         [HFNavCtrl(self) pushViewController:vc animated:YES];
     } else if ([idf isEqual:@"copyLogDir"]) {
         NSString *dir = HFBundleLogDirectoryPath();

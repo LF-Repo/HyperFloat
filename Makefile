@@ -21,7 +21,8 @@ HyperFloat_FILES = \
 	HyperFloatingWindow.m \
 	HyperFloatingViewController.m \
 	HyperWindowManager.m \
-	HyperFloatSpringBoardFeatures.m
+	HyperFloatSpringBoardFeatures.m \
+	HyperFloatNotificationFeatures.m
 HyperFloat_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-undeclared-selector
 ifeq ($(THEOS_PACKAGE_SCHEME),roothide)
 HyperFloat_LDFLAGS = -lroothide

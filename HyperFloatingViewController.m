@@ -143,6 +143,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     BOOL _bottomBarHapticFired;
     BOOL _hangUpArmed;
     BOOL _hangUpIsLeft;
+    BOOL _skipBackgroundSceneOnRelease;
     UIImpactFeedbackGenerator *_actionHaptic;
     UIPanGestureRecognizer *_panGesture;
     UITapGestureRecognizer *_tapGesture;
@@ -1746,20 +1747,17 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         self.scenePresenter = nil;
     }
 
-    if (self.hostedFBScene) {
-        if (self.isCustomScene) {
-            Class smCls = NSClassFromString(@"FBSceneManager");
-            id sm = smCls ? [smCls sharedInstance] : nil;
-            if (sm && self.sceneID && [sm respondsToSelector:@selector(destroyScene:withTransitionContext:)]) {
-                [sm destroyScene:self.sceneID withTransitionContext:nil];
-            }
-        }
-        self.hostedFBScene = nil;
-    }
+    FBScene *oldScene = self.hostedFBScene;
+    BOOL wasCustomScene = self.isCustomScene;
+    NSString *oldSceneID = [self.sceneID copy];
+    NSString *oldBid = [self.hostedBundleID copy];
+    BOOL skipBackground = _skipBackgroundSceneOnRelease;
+    _skipBackgroundSceneOnRelease = NO;
 
-    // 释放本窗口对应的 RunningBoard 强制唤醒/保活断言与全局登记
-    if (self.hostedBundleID.length > 0) {
-        NSString *oldBid = self.hostedBundleID;
+    self.hostedFBScene = nil;
+
+    // 释放本窗口对应的 RunningBoard 强制唤醒/保活断言与全局登记（必须先移除全局托管标记，再把主 Scene 退回后台，避免 FBScene hook 再次改回 foreground=YES）
+    if (oldBid.length > 0) {
         id oldAssertion = g_wakeAssertions[oldBid];
         if (oldAssertion) {
             @try { [oldAssertion invalidate]; } @catch (__unused NSException *e) {}
@@ -1770,6 +1768,40 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         NSString *grantedBid = POCameraForegroundGrantBundleIdentifier();
         if ([grantedBid isEqualToString:oldBid]) {
             POSetCameraForegroundGrantBundleIdentifier(nil);
+        }
+    }
+
+    if (oldScene) {
+        if (wasCustomScene) {
+            Class smCls = NSClassFromString(@"FBSceneManager");
+            id sm = smCls ? [smCls sharedInstance] : nil;
+            if (sm && oldSceneID && [sm respondsToSelector:@selector(destroyScene:withTransitionContext:)]) {
+                [sm destroyScene:oldSceneID withTransitionContext:nil];
+            }
+        } else if (!skipBackground && oldBid.length > 0) {
+            // 若不是切回全屏且该 App 当前并不在全屏前台，将主 FBScene 恢复为后台态，
+            // 否则 App 与系统会误判其仍在前台导致后续收不到横幅通知
+            NSString *frontBid = nil;
+            UIApplication *sharedApp = [UIApplication sharedApplication];
+            if ([sharedApp respondsToSelector:@selector(_accessibilityFrontMostApplication)]) {
+                id frontApp = [sharedApp _accessibilityFrontMostApplication];
+                if (frontApp && [frontApp respondsToSelector:@selector(bundleIdentifier)]) {
+                    frontBid = [frontApp bundleIdentifier];
+                }
+            }
+            BOOL isAlreadyFullscreen = (frontBid.length > 0 && [frontBid isEqualToString:oldBid]);
+            if (!isAlreadyFullscreen && [oldScene respondsToSelector:@selector(updateSettingsWithBlock:)]) {
+                @try {
+                    [oldScene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+                        if ([settings respondsToSelector:@selector(setForeground:)]) settings.foreground = NO;
+                        if ([settings respondsToSelector:@selector(setBackgrounded:)]) settings.backgrounded = YES;
+                        if ([settings respondsToSelector:@selector(setOccluded:)]) settings.occluded = YES;
+                    }];
+                    HFLog(@"Restored FBScene %@ (%@) to background state on close", oldScene.identifier, oldBid);
+                } @catch (NSException *e) {
+                    HFLog(@"Restore FBScene background exception: %@", e);
+                }
+            }
         }
     }
 
@@ -2490,6 +2522,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:NO];
 
     // 第一时间直接切断 FBScene 与保活断言，让全屏 App 零延迟接管画面
+    _skipBackgroundSceneOnRelease = YES;
     [self hostApplication:nil];
 
     // 动画期间展示已缓存的 App 图标缩略图（零 GPU 回读开销）
@@ -2871,6 +2904,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     HFLog(@"_expandToFullscreen: returning to fullscreen for %@", bundleID);
 
     // 先解除托管视图与全局状态，防止重回全屏时与关闭动画竞争导致黑屏/重播动画
+    _skipBackgroundSceneOnRelease = YES;
     [self hostApplication:nil];
     [self switchToState:HyperFloatingStateHidden animated:YES];
 

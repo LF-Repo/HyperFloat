@@ -14,6 +14,13 @@
 #define HF_KEY_SWITCHER_LONGPRESS       @"HFSwitcherLongPress"
 #define HF_KEY_ICON_MENU_ENABLED        @"HFIconMenuEnabled"
 
+// ── 通知打开小窗 ──
+#define HF_KEY_NOTIF_MINI_WINDOW        @"HFNotifMiniWindow"
+#define HF_KEY_NOTIF_BANNER_TAP         @"HFNotifBannerTap"
+#define HF_KEY_NOTIF_BANNER_HOLD_MODE   @"HFNotifBannerHoldMode"
+#define HF_KEY_NOTIF_NC_TAP             @"HFNotifNCTap"
+#define HF_KEY_NOTIF_NC_HOLD_MODE       @"HFNotifNCHoldMode"
+
 // ── 外观与输入法 ──
 #define HF_KEY_CORNER_RADIUS            @"HFCornerRadius"
 #define HF_KEY_MINI_WINDOW_WIDTH        @"HFMiniWindowWidth"

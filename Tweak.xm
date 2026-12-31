@@ -6,6 +6,7 @@
 #import "HyperFloatingViewController.h"
 #import "HyperWindowManager.h"
 #import "POCameraGrantState.h"
+#import "HyperFloatNotificationFeatures.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +25,12 @@ BOOL g_singleWindowMode = NO;
 NSInteger g_maxWindows = 4;
 BOOL g_switcherLongPressEnabled = YES;
 BOOL g_iconMenuEnabled = YES;
+
+BOOL g_notifMiniWindow = NO;
+BOOL g_notifBannerTapEnabled = NO;
+NSInteger g_notifBannerHoldMode = HFNotifHoldModeHoldPullRelease;
+BOOL g_notifNCTapEnabled = NO;
+NSInteger g_notifNCHoldMode = HFNotifHoldModeHoldPullRelease;
 
 CGFloat g_cornerRadius = 28.0;
 CGFloat g_miniWindowWidth = 110.0;
@@ -867,6 +874,70 @@ static const void *kHFContextMenuPatchedKey = &kHFContextMenuPatchedKey;
 %end
 
 // ============================================================================
+// 分组三·五：通知打开小窗（横幅通知 + 已解锁通知中心，锁屏不触发）
+// ============================================================================
+%group HyperNotificationHooks
+
+%hook NCNotificationShortLookViewController
+
+- (void)viewDidLoad {
+    %orig;
+    HFNotificationAttachGestureIfNeeded((UIViewController *)self);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    HFNotificationAttachGestureIfNeeded((UIViewController *)self);
+}
+
+- (void)_handleTapOnView:(id)sender {
+    if (HFNotificationHandleTapIfIntercepted((UIViewController *)self)) {
+        return;
+    }
+    %orig;
+}
+
+- (BOOL)clickPresentationInteractionShouldBegin:(id)interaction {
+    if (HFNotificationShouldSuppressNativeLongLook(self)) {
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+
+%hook PLClickPresentationInteractionManager
+
+- (BOOL)clickPresentationInteractionShouldBegin:(id)interaction {
+    if (HFNotificationShouldSuppressNativeLongLook(self)) {
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+
+%hook SBMainWorkspace
+
+- (BOOL)executeTransitionRequest:(id)request {
+    if (HFNotificationShouldInterceptWorkspaceTransition(self, request)) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)executeTransitionRequest:(id)request withValidator:(id)validator {
+    if (HFNotificationShouldInterceptWorkspaceTransition(self, request)) {
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+
+%end
+
+// ============================================================================
 // 分组四：App 侧 Hooks（自定义 Scene 兜底支持）
 // ============================================================================
 %group AppHooks
@@ -1073,6 +1144,7 @@ static const void *kHFContextMenuPatchedKey = &kHFContextMenuPatchedKey;
         HFLog(@"Loaded in SpringBoard (iOS %@)", [UIDevice currentDevice].systemVersion);
         %init(SpringBoardHooks);
         %init(HyperIconHooks);
+        %init(HyperNotificationHooks);
 
         NSOperatingSystemVersion ver = [NSProcessInfo processInfo].operatingSystemVersion;
         if (ver.majorVersion == 15) {
