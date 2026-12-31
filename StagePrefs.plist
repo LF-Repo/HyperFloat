@@ -109,32 +109,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Maximum windows</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>default</key>
-			<integer>3</integer>
-			<key>defaults</key>
-			<string>com.stageproto.prefs</string>
-			<key>isSegmented</key>
-			<true/>
-			<key>key</key>
-			<string>maxWindows</string>
-			<key>max</key>
-			<integer>3</integer>
-			<key>min</key>
-			<integer>1</integer>
-			<key>segmentCount</key>
-			<integer>2</integer>
-			<key>showValue</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
 			<string>Keyboard</string>
 		</dict>
 		<dict>

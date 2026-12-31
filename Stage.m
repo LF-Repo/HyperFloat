@@ -307,12 +307,13 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 
 @end
 
-@interface HSMController : NSObject
+@interface HSMController : NSObject <UIScrollViewDelegate>
 @property (nonatomic, strong) HSMWindow *window;
 @property (nonatomic, strong) NSMutableArray<HSMApp *> *apps;
 @property (nonatomic, strong) UIButton *button;
 @property (nonatomic, strong) UIView *tab;
 @property (nonatomic, strong) UIView *edge;
+@property (nonatomic, strong) UIScrollView *strip;
 @property (nonatomic, assign) BOOL thumbnailsHidden;
 @property (nonatomic, copy) NSString *lastFront;
 @property (nonatomic, copy) NSString *pendingFront;
@@ -379,6 +380,15 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     [root addSubview:self.tab];
     [root addSubview:self.button];
     [root addSubview:self.edge];
+
+    self.strip = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 24, 116, height - 24)];
+    self.strip.delegate = self;
+    self.strip.clipsToBounds = NO;
+    self.strip.showsVerticalScrollIndicator = YES;
+    self.strip.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+    self.strip.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    self.strip.hidden = YES;
+    [root addSubview:self.strip];
 
     self.corner = [[UIView alloc] initWithFrame:CGRectMake(width - 34, height - 34, 34, 34)];
     UILabel *grip = [[UILabel alloc] initWithFrame:self.corner.bounds];
@@ -480,9 +490,6 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         return;
     }
     if (self.launching) return;
-    while (self.apps.count && self.apps.count >= (NSUInteger)HSMPref(@"maxWindows", 3)) {
-        [self close:self.apps.firstObject background:YES];
-    }
     self.launching = bundleID;
     self.busyUntil = CFAbsoluteTimeGetCurrent() + 6.0;
     if (goHome) HSMGoHome();
@@ -768,6 +775,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     item.keyboard = [[HSMKeyboardView alloc] initWithFrame:root.bounds];
     [root addSubview:item.card];
     [root addSubview:item.keyboard];
+    [self raiseStrip];
 }
 
 - (HSMApp *)appForView:(UIView *)view {
@@ -783,23 +791,46 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     }
     [root bringSubviewToFront:item.card];
     for (HSMApp *other in self.apps) [root bringSubviewToFront:other.keyboard];
+    [self raiseStrip];
 }
 
 // Thumbnails are the same live views, scaled down and stacked on the left
 - (void)layoutThumbnails {
-    CGFloat y = 96, wide = HSMPref(@"thumbWidth", 100);
-    BOOL any = NO;
+    CGFloat y = 12, wide = HSMPref(@"thumbWidth", 100);
+    NSInteger count = 0;
     for (HSMApp *item in self.apps) {
         if (!item.minimized) continue;
-        any = YES;
+        count++;
         CGFloat scale = wide / item.card.bounds.size.width;
         CGFloat height = item.card.bounds.size.height * scale;
         item.card.transform = CGAffineTransformMakeScale(scale, scale);
-        item.card.center = CGPointMake(self.thumbnailsHidden ? -wide : 8 + wide / 2.0, y + height / 2.0);
+        item.card.center = CGPointMake(8 + wide / 2.0, y + height / 2.0);
         y += height + 10;
     }
-    self.edge.hidden = !(any && self.thumbnailsHidden);
-    [self.window.rootViewController.view bringSubviewToFront:self.edge];
+    CGRect frame = self.strip.frame;
+    frame.size.width = wide + 16;
+    frame.origin.x = self.thumbnailsHidden ? -(wide + 16) : 0;
+    self.strip.frame = frame;
+    self.strip.contentSize = CGSizeMake(wide + 16, y);
+    self.strip.hidden = count == 0;
+    self.edge.hidden = !(count > 0 && self.thumbnailsHidden);
+    [self raiseStrip];
+}
+
+// Above the keyboard holders, which would otherwise take the taps
+- (void)raiseStrip {
+    UIView *root = self.window.rootViewController.view;
+    [root bringSubviewToFront:self.strip];
+    [root bringSubviewToFront:self.edge];
+}
+
+// Do not hide the strip while it is being scrolled
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scroll {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideThumbnails) object:nil];
+}
+
+- (void)scrollViewDidEndDragging:(UIScrollView *)scroll willDecelerate:(BOOL)decelerate {
+    [self performSelector:@selector(hideThumbnails) withObject:nil afterDelay:HSMPref(@"hideDelay", 4)];
 }
 
 - (void)showThumbnails {
@@ -828,6 +859,11 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     item.minimized = YES;
     item.keyboard.hidden = YES;
     item.cover = [[UIView alloc] initWithFrame:item.card.bounds];
+    item.cover.backgroundColor = [UIColor colorWithWhite:0 alpha:0.02];
+    item.content.userInteractionEnabled = NO;
+    CGPoint center = [item.card.superview convertPoint:item.card.center toView:self.strip];
+    [self.strip addSubview:item.card];
+    item.card.center = center;
     [item.cover addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(restore:)]];
     [item.card addSubview:item.cover];
     [self showThumbnails];
@@ -845,6 +881,12 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     item.keyboard.hidden = NO;
     [item.cover removeFromSuperview];
     item.cover = nil;
+    item.content.userInteractionEnabled = YES;
+    UIView *root = self.window.rootViewController.view;
+    CGPoint center = [self.strip convertPoint:item.card.center toView:root];
+    [root addSubview:item.card];
+    item.card.center = center;
+    [self raiseStrip];
     HSMAnimate(^{
         item.card.transform = CGAffineTransformIdentity;
         item.card.frame = item.startFrame;
@@ -973,6 +1015,10 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     self.corner.hidden = !(HSMPref(@"mode", 0) > 0 && front && ![self itemFor:front]);
     for (HSMApp *item in self.apps) {
         if (!item.ready) continue;
+        if ([[[self application:item.bundleID] processState] pid] <= 0) {
+            [self close:item background:NO];
+            return;
+        }
         if (![[item.scene settings] isForeground]
             || !CGSizeEqualToSize([[item.scene settings] frame].size, item.sceneFrame.size)) [item pushSettings];
     }

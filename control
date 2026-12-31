@@ -1,6 +1,6 @@
 Package: com.stageproto.tweak
 Name: StageProto
-Version: 0.5.0
+Version: 0.6.0
 Architecture: iphoneos-arm64
 Description: Prototype - multiple resizable windows with minimise.
 Maintainer: StageProto
