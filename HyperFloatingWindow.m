@@ -141,8 +141,23 @@ static CGFloat HFRotationAngleForOrientation(UIInterfaceOrientation orientation)
     CGRect targetBounds = isLandscape
         ? CGRectMake(0.0, 0.0, portraitSize.height, portraitSize.width)
         : CGRectMake(0.0, 0.0, portraitSize.width, portraitSize.height);
-    CGPoint targetCenter = CGPointMake(portraitSize.width * 0.5, portraitSize.height * 0.5);
-    CGAffineTransform targetTransform = CGAffineTransformMakeRotation(HFRotationAngleForOrientation(orientation));
+
+    // 关键修复：横屏状态下新建 UIWindow 时，UIKit 底层已将 self.interfaceOrientation (winIntOri) 初始化为横屏方向并自带 ±90° 旋转与横屏坐标系；
+    // 必须同时按 winIntOri 决定 center（横屏为 (long/2, short/2)，竖屏为 (short/2, long/2)）
+    // 并用「目标角度 - winIntOri 已有角度」计算增量旋转角 deltaAngle，彻底杜绝双重旋转与坐标偏移。
+    UIInterfaceOrientation winIntOri = UIInterfaceOrientationPortrait;
+    if ([self respondsToSelector:@selector(interfaceOrientation)]) {
+        NSInteger raw = ((NSInteger (*)(id, SEL))objc_msgSend)(self, @selector(interfaceOrientation));
+        if (HFValidOrientation((UIInterfaceOrientation)raw)) {
+            winIntOri = (UIInterfaceOrientation)raw;
+        }
+    }
+    BOOL isWinIntLandscape = UIInterfaceOrientationIsLandscape(winIntOri);
+    CGPoint targetCenter = isWinIntLandscape
+        ? CGPointMake(portraitSize.height * 0.5, portraitSize.width * 0.5)
+        : CGPointMake(portraitSize.width * 0.5, portraitSize.height * 0.5);
+    CGFloat deltaAngle = HFRotationAngleForOrientation(orientation) - HFRotationAngleForOrientation(winIntOri);
+    CGAffineTransform targetTransform = CGAffineTransformMakeRotation(deltaAngle);
 
     self.center = targetCenter;
     self.bounds = targetBounds;

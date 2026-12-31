@@ -79,6 +79,7 @@ static UIImpactFeedbackGenerator *g_cornerHaptic = nil;
 static FBSOrientationObserver *g_hfOrientationObserver = nil;
 UIInterfaceOrientation g_hfActiveOrientation = UIInterfaceOrientationPortrait;
 static NSUInteger g_hfEarlyOrientationGen = 0;
+static CFTimeInterval g_hfLastSystemOriUpdateTs = 0.0;
 
 // 将触摸点统一换算到当前视觉屏幕方向坐标系（解决横屏 App 内上滑挂起坐标错位问题）
 static CGPoint HFOrientedPointFromTouch(UITouch *touch, CGSize *outScreenSize) {
@@ -170,6 +171,7 @@ static void HFStartOrientationObserver(void) {
         if (!HFIsConcreteOrientation(orientation)) return;
         NSTimeInterval duration = MAX(0.0, update.duration);
         dispatch_async(dispatch_get_main_queue(), ^{
+            g_hfLastSystemOriUpdateTs = CACurrentMediaTime();
             g_hfEarlyOrientationGen++;
             HFApplyOrientationToWindows(orientation, duration, NO);
         });
@@ -653,6 +655,9 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
         }
         if (!HFIsConcreteOrientation(cOri) || !HFIsConcreteOrientation(sOri)) return;
         if (cOri == sOri || cOri == g_hfActiveOrientation) return;
+        // 系统刚完成横竖屏切换后的 0.8s 内，前台 App 的 clientSettings.interfaceOrientation 可能短暂滞留在旧方向，
+        // 必须忽略，避免误将小窗掰回旧方向后又等待 1.0s 兜底纠偏。
+        if (CACurrentMediaTime() - g_hfLastSystemOriUpdateTs < 0.8) return;
 
         UIApplication *sbApp = [UIApplication sharedApplication];
         id frontApp = [sbApp respondsToSelector:@selector(_accessibilityFrontMostApplication)]

@@ -403,8 +403,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
-- (BOOL)shouldAutorotate { return YES; }
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
+// 禁止 UIKit 对 HyperFloatingWindow 做底层自动旋转，避免与 HyperFloatingWindow 手动 transform 叠加导致横屏首帧双重旋转歪 90°
+- (BOOL)shouldAutorotate { return NO; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskPortrait; }
 
 - (void)handleOrientationChange {
     if (!self.isViewLoaded) return;

@@ -517,8 +517,63 @@ static void HFNotifTryInvokeDefaultActionForDeepLink(UIViewController *vc, id re
     }
 }
 
+// 优先直接从 NCNotificationRequest.userNotification 构造 UINotificationResponseAction 投递到小窗 FBScene，
+// 彻底绕开 NCBulletinActionRunner -> SBMainWorkspace 引发的横屏 5ms 竖屏闪切（半屏黑块右移残影）！
+static BOOL HFNotifTryDirectUNResponseDelivery(id request, NSString *bundleID) {
+    if (!request || !bundleID.length) return NO;
+    @try {
+        id unNotif = HFNotifValueForKey(request, @"userNotification");
+        if (!unNotif) {
+            HFLog(@"[NotifFloat] direct UNResponse skipped: no userNotification on %@", NSStringFromClass([request class]));
+            return NO;
+        }
+
+        Class respCls = NSClassFromString(@"UNNotificationResponse");
+        Class actCls = NSClassFromString(@"UINotificationResponseAction");
+        if (!respCls || !actCls) {
+            HFLog(@"[NotifFloat] direct UNResponse skipped: respCls=%@ actCls=%@", respCls, actCls);
+            return NO;
+        }
+
+        NSString *defaultActionID = @"com.apple.UNNotificationDefaultActionIdentifier";
+        id response = nil;
+        SEL sel4 = NSSelectorFromString(@"responseWithNotification:actionIdentifier:originIdentifier:targetConnectionEndpoint:");
+        SEL sel2 = NSSelectorFromString(@"responseWithNotification:actionIdentifier:");
+        if ([respCls respondsToSelector:sel4]) {
+            response = ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(respCls, sel4, unNotif, defaultActionID, @"", nil);
+        } else if ([respCls respondsToSelector:sel2]) {
+            response = ((id (*)(id, SEL, id, id))objc_msgSend)(respCls, sel2, unNotif, defaultActionID);
+        }
+        if (!response) {
+            HFLog(@"[NotifFloat] direct UNResponse failed to build UNNotificationResponse");
+            return NO;
+        }
+
+        id bsAction = nil;
+        SEL initHandlerSel = NSSelectorFromString(@"initWithResponse:withHandler:");
+        if ([actCls instancesRespondToSelector:initHandlerSel]) {
+            bsAction = ((id (*)(id, SEL, id, id))objc_msgSend)([actCls alloc], initHandlerSel, response, nil);
+        }
+        if (!bsAction) {
+            HFLog(@"[NotifFloat] direct UNResponse failed to build UINotificationResponseAction");
+            return NO;
+        }
+
+        NSSet *actions = [NSSet setWithObject:bsAction];
+        HFLog(@"[NotifFloat] built direct UINotificationResponseAction for %@ (bypassing SBMainWorkspace)", bundleID);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            HFNotifDeliverActionsToHostedScene(bundleID, actions, 0);
+        });
+        return YES;
+    } @catch (NSException *e) {
+        HFLog(@"[NotifFloat] direct UNResponse exception: %@", e);
+        return NO;
+    }
+}
+
 // 统一触发入口：打开小窗 + 收起横幅/通知中心 + 尝试直达通知详情
-// fromRect 非空时（目前用于横幅下拉触发），小窗将从该横向通知圆角矩形位置形变展开
+// fromRect 非空时，小窗将从该横向通知圆角矩形位置形变展开
 static void HFNotifTriggerOpenFloatingWindowFromRect(UIViewController *vc, HFNotifScene scene, NSString *reason, CGRect fromRect) {
     if (!vc) return;
 
@@ -540,19 +595,14 @@ static void HFNotifTriggerOpenFloatingWindowFromRect(UIViewController *vc, HFNot
     HFLog(@"[NotifFloat] TRIGGER reason=%@ scene=%ld bid=%@ maxWindow=%d fromRect=%@",
           reason, (long)scene, bundleID, openMaxWindow, NSStringFromCGRect(fromRect));
 
-    // 1. 开启直达路由窗口期（1.5s 内拦截 SBMainWorkspace 对该 App 的全屏激活，改为向小窗投递 BSAction）
-    g_hfRouteTargetBundleID = [bundleID copy];
-    g_hfRouteDeadline = now + 1.5;
-    g_hfRouteActionDelivered = NO;
-
-    // 2. 先收起横幅或通知中心
+    // 1. 先收起横幅或通知中心
     if (scene == HFNotifSceneBanner) {
         HFNotifDismissBannerForVC(vc);
     } else if (scene == HFNotifSceneNotificationCenter) {
         HFNotifDismissCoverSheetIfNeeded();
     }
 
-    // 3. 立即以小窗拉起目标 App（横幅下拉带 fromRect 走通知形变动画，其余走标准入场）
+    // 2. 立即以小窗拉起目标 App（带 fromRect 走通知卡片原位形变动画）
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!CGRectIsEmpty(fromRect)) {
             HFFloatShortcutForBundleIdentifierFromRect(bundleID, openMaxWindow, fromRect);
@@ -561,11 +611,18 @@ static void HFNotifTriggerOpenFloatingWindowFromRect(UIViewController *vc, HFNot
         }
     });
 
-    // 4. 稍微延后 0.05s 尝试触发通知默认动作，由 SBMainWorkspace hook 截获 BSAction 并投递进小窗 FBScene
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        HFNotifTryInvokeDefaultActionForDeepLink(vc, request);
-    });
+    // 3. 优先直接构造 UINotificationResponseAction 投递到小窗 FBScene（不惊动 SBMainWorkspace，彻底消除横屏半屏黑块）；
+    //    若无法直接构造，再回退到 NCBulletinActionRunner + SBMainWorkspace 拦截提取 BSAction
+    if (!HFNotifTryDirectUNResponseDelivery(request, bundleID)) {
+        g_hfRouteTargetBundleID = [bundleID copy];
+        g_hfRouteDeadline = now + 1.5;
+        g_hfRouteActionDelivered = NO;
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            HFNotifTryInvokeDefaultActionForDeepLink(vc, request);
+        });
+    }
 }
 
 static CGRect HFNotifCaptureCardMorphRect(UIView *view) {

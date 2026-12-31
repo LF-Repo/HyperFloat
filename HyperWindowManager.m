@@ -156,6 +156,9 @@
     }
 
     HyperFloatingWindow *window = [self _createNewWindow];
+    if (g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
+        [window applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
+    }
     [window ensureBoundToMainScene];
     window.hidden = NO;
     window.alpha = 1.0;
@@ -163,9 +166,6 @@
     g_floatingShowTimestamps[bid] = @(CACurrentMediaTime());
 
     HyperFloatingViewController *vc = window.hyperVC;
-    if (g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
-        [window applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
-    }
     [vc hostApplication:app];
 
     // 直接以大窗形态打开，并采用与小窗一致的弹性放大动画（自适应横竖屏与横屏 App）
@@ -211,6 +211,9 @@
 
     HyperFloatingWindow *existing = [self windowForBundleID:bid];
     HyperFloatingWindow *window = existing ?: [self _createNewWindow];
+    if (g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
+        [window applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
+    }
     [window ensureBoundToMainScene];
     window.hidden = NO;
     window.alpha = 1.0;
@@ -218,9 +221,6 @@
     g_floatingShowTimestamps[bid] = @(CACurrentMediaTime());
 
     HyperFloatingViewController *vc = window.hyperVC;
-    if (g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
-        [window applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
-    }
     if (!existing) {
         [vc hostApplication:app];
     }
@@ -253,8 +253,15 @@
         vc.miniFrame = CGRectMake(screenW - miniW - 12.0, MAX(topSafe, 96.0), miniW, miniH);
     }
 
-    // 修正起点矩形到当前窗口坐标系边界内（支持横幅顶部与通知中心任意高度卡片原位形变）
+    // 修正起点矩形到当前窗口坐标系边界内（支持横幅顶部与通知中心任意高度卡片原位形变；
+    // 横屏下横幅原始宽度高达 556pt，收敛为居中比例协调的横向圆角矩形避免超大毛玻璃闪烁遮挡）
     CGRect startRect = fromRect;
+    if (isViewportLandscape && startRect.size.width > 300.0) {
+        CGFloat midX = CGRectGetMidX(startRect);
+        CGFloat clampedW = 280.0;
+        CGFloat clampedH = MIN(MAX(startRect.size.height, 56.0), 72.0);
+        startRect = CGRectMake(midX - clampedW * 0.5, startRect.origin.y, clampedW, clampedH);
+    }
     if (startRect.size.width > screenW - 16.0) {
         startRect.size.width = screenW - 24.0;
         startRect.origin.x = 12.0;
