@@ -7,6 +7,7 @@ Maintainer: LF, GodDancing
 Section: Tweaks
 Homepage: https://github.com/LF-Repo/HyperFloat
 Icon: https://raw.githubusercontent.com/LF-Repo/HyperFloat/main/assets/icon.png
+SileoDepiction: https://goddancing.github.io/repo/depictions/com.lf.hyperfloat/info.json
 Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
 Conflicts: byg.iosios.net.stheno, byg.iosios.net.o2pro, byg.iosios.net.appcardlite
 Description: 在 iPhone 上实现 HyperOS 同款小窗，完整还原自由小窗交互逻辑，支持多小窗，迷你小窗，图标挂起。
