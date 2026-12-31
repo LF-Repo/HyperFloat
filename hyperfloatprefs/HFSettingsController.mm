@@ -496,8 +496,11 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     NSArray *previewSec = @[rowOverlay, rowTest];
 
     NSArray *topSec = @[
-        HFSliderRow(HF_KEY_TOP_BAR_INNER, @"顶部横条内部高度（默认 24pt）", [p[HF_KEY_TOP_BAR_INNER] doubleValue], 0, 48),
-        HFSliderRow(HF_KEY_TOP_BAR_OUTER, @"顶部横条外部延伸（默认 14pt）", [p[HF_KEY_TOP_BAR_OUTER] doubleValue], 0, 40),
+        HFSliderRow(HF_KEY_TOP_BAR_INNER, @"小药丸内部高度（默认 24pt）", [p[HF_KEY_TOP_BAR_INNER] doubleValue], 0, 48),
+        HFSliderRow(HF_KEY_TOP_BAR_OUTER, @"小药丸外部延伸（默认 14pt）", [p[HF_KEY_TOP_BAR_OUTER] doubleValue], 0, 40),
+        HFSliderRow(HF_KEY_TOP_BAR_WIDTH, @"小药丸宽度（默认 88pt）", [p[HF_KEY_TOP_BAR_WIDTH] doubleValue], 44, 180),
+        HFSliderRow(HF_KEY_TOP_DRAG_INNER, @"顶部拖动条内部高度（默认 24pt）", [p[HF_KEY_TOP_DRAG_INNER] doubleValue], 0, 48),
+        HFSliderRow(HF_KEY_TOP_DRAG_OUTER, @"顶部拖动条外部延伸（默认 14pt）", [p[HF_KEY_TOP_DRAG_OUTER] doubleValue], 0, 40),
     ];
 
     NSArray *cornerSec = @[
@@ -525,16 +528,28 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
 }
 
 - (void)resetTouchZones {
-    HFBundleWritePreferences(@{
-        HF_KEY_TOP_BAR_INNER:    @24.0,
-        HF_KEY_TOP_BAR_OUTER:    @14.0,
-        HF_KEY_CORNER_INNER:     @16.0,
-        HF_KEY_CORNER_OUTER:     @24.0,
-        HF_KEY_BOTTOM_BAR_INNER: @20.0,
-        HF_KEY_BOTTOM_BAR_OUTER: @18.0,
-        HF_KEY_BOTTOM_BAR_WIDTH: @96.0,
-    });
-    [self reloadValues];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"恢复默认热区"
+        message:@"确定要将小药丸、顶部拖动条、底角及底部控制条热区恢复为默认值吗？"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) w = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"恢复默认" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        (void)a;
+        HFBundleWritePreferences(@{
+            HF_KEY_TOP_BAR_INNER:    @24.0,
+            HF_KEY_TOP_BAR_OUTER:    @14.0,
+            HF_KEY_TOP_BAR_WIDTH:    @88.0,
+            HF_KEY_TOP_DRAG_INNER:   @24.0,
+            HF_KEY_TOP_DRAG_OUTER:   @14.0,
+            HF_KEY_CORNER_INNER:     @16.0,
+            HF_KEY_CORNER_OUTER:     @24.0,
+            HF_KEY_BOTTOM_BAR_INNER: @20.0,
+            HF_KEY_BOTTOM_BAR_OUTER: @18.0,
+            HF_KEY_BOTTOM_BAR_WIDTH: @96.0,
+        });
+        [w reloadValues];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 @end
@@ -637,8 +652,17 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
 }
 
 - (void)resetCurrentTier {
-    HFBundleWritePreference([self currentPrefKey], [self defaultItemsForCurrentTier]);
-    [self reloadTierData];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"恢复当前档位默认"
+        message:@"确定要将当前档位的顶部小药丸按钮及顺序恢复为默认配置吗？"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) w = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"恢复默认" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        (void)a;
+        HFBundleWritePreference([w currentPrefKey], [w defaultItemsForCurrentTier]);
+        [w reloadTierData];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { (void)tv; return 2; }
@@ -900,6 +924,21 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     rowSide[@"hfToggle"] = @([p[HF_KEY_SIDE_DOCKING] boolValue]);
     rowSide[@"hfPrefKey"] = HF_KEY_SIDE_DOCKING;
 
+    NSMutableDictionary *rowDisableBottomQuickClose = [HFRow(@"disableBottomBarQuickClose", @"禁用底部横条快速上滑关闭小窗",
+        nil, @"arrow.up.to.line", 44, NO, NO) mutableCopy];
+    rowDisableBottomQuickClose[@"hfToggle"] = @([p[HF_KEY_DISABLE_BOTTOM_BAR_QUICK_CLOSE] boolValue]);
+    rowDisableBottomQuickClose[@"hfPrefKey"] = HF_KEY_DISABLE_BOTTOM_BAR_QUICK_CLOSE;
+
+    NSMutableDictionary *rowTapTopSideMini = [HFRow(@"tapTopBarSideMini", @"点击小药丸左右空白处缩小窗口",
+        nil, @"hand.tap", 44, NO, NO) mutableCopy];
+    rowTapTopSideMini[@"hfToggle"] = @([p[HF_KEY_TAP_TOP_BAR_SIDE_MINI] boolValue]);
+    rowTapTopSideMini[@"hfPrefKey"] = HF_KEY_TAP_TOP_BAR_SIDE_MINI;
+
+    NSMutableDictionary *rowFlingTopCornerMini = [HFRow(@"flingTopCornerMini", @"小药丸轻拖到左右上角缩小窗口",
+        nil, @"arrow.left.and.right", 44, NO, NO) mutableCopy];
+    rowFlingTopCornerMini[@"hfToggle"] = @([p[HF_KEY_FLING_TOP_CORNER_MINI] boolValue]);
+    rowFlingTopCornerMini[@"hfPrefKey"] = HF_KEY_FLING_TOP_CORNER_MINI;
+
     NSMutableDictionary *rowMenu = [HFRow(@"longPressMenu", @"长按弹出菜单",
         nil, @"square.grid.2x2", 44, NO, NO) mutableCopy];
     rowMenu[@"hfToggle"] = @([p[HF_KEY_LONG_PRESS_MENU] boolValue]);
@@ -911,7 +950,7 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
     rowGesture[@"hfPrefKey"] = HF_KEY_GESTURE_ENABLED;
 
     // ── 各分组装配（按新分类整理） ──
-    NSArray *windowSec     = @[rowSingle, rowMax, rowFreeResize, rowSide];
+    NSArray *windowSec     = @[rowSingle, rowMax, rowFreeResize, rowSide, rowDisableBottomQuickClose, rowTapTopSideMini, rowFlingTopCornerMini];
     NSArray *invokeSec     = @[rowGesture, rowSwitcher, rowIconMenu, rowMenu];
     NSArray *appearanceSec = @[rowCR, rowMW, rowBlur, rowKbd];
     NSArray *customizeSec  = @[rowTouchZones, rowPillEditor];
@@ -1147,8 +1186,17 @@ static NSDictionary *HFSliderRow(NSString *key, NSString *title, CGFloat value, 
 }
 
 - (void)resetAll {
-    HFBundleReplacePreferences(HFBundleDefaultPreferences());
-    [self reloadValues];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"重置全部设置"
+        message:@"确定要将 HyperFloat 的所有设置恢复为默认值吗？此操作无法撤销。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) w = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"重置" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        (void)a;
+        HFBundleReplacePreferences(HFBundleDefaultPreferences());
+        [w reloadValues];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)respring {

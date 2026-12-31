@@ -93,6 +93,14 @@ static CGFloat HFRotationAngleForOrientation(UIInterfaceOrientation orientation)
             [self _bringToFrontIfNeeded];
             return vc.topTouchOverlay;
         }
+        if (!vc.isPillVisible && !vc.topLeftDragOverlay.hidden && CGRectContainsPoint(vc.topLeftDragOverlay.frame, ptInWrapper)) {
+            [self _bringToFrontIfNeeded];
+            return vc.topLeftDragOverlay;
+        }
+        if (!vc.isPillVisible && !vc.topRightDragOverlay.hidden && CGRectContainsPoint(vc.topRightDragOverlay.frame, ptInWrapper)) {
+            [self _bringToFrontIfNeeded];
+            return vc.topRightDragOverlay;
+        }
     }
 
     if (CGRectContainsPoint(vc.windowWrapperView.frame, point)) {

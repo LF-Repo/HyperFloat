@@ -23,6 +23,9 @@ extern BOOL g_freeResizeEnabled;
 extern BOOL g_keyboardInWindowEnabled;
 
 extern BOOL g_sideDockingEnabled;
+extern BOOL g_disableBottomBarQuickClose;
+extern BOOL g_tapTopBarSideMini;
+extern BOOL g_flingTopCornerMini;
 extern BOOL g_longPressMenuEnabled;
 extern BOOL g_gestureEnabled;
 extern NSArray<NSString *> *g_pillButtonsNormal;
@@ -36,6 +39,9 @@ extern BOOL g_debugLogEnabled;
 extern BOOL g_showTouchZoneOverlay;
 extern CGFloat g_topBarInnerHeight;
 extern CGFloat g_topBarOuterHeight;
+extern CGFloat g_topBarWidth;
+extern CGFloat g_topDragBarInnerHeight;
+extern CGFloat g_topDragBarOuterHeight;
 extern CGFloat g_cornerInnerSize;
 extern CGFloat g_cornerOuterSize;
 extern CGFloat g_bottomBarInnerHeight;
@@ -104,6 +110,9 @@ static inline void HFReloadPreferences(void) {
     g_keyboardInWindowEnabled   = HFPrefBool(prefs,  HF_KEY_KEYBOARD_IN_WINDOW,  NO);
 
     g_sideDockingEnabled        = HFPrefBool(prefs,  HF_KEY_SIDE_DOCKING,        YES);
+    g_disableBottomBarQuickClose = HFPrefBool(prefs, HF_KEY_DISABLE_BOTTOM_BAR_QUICK_CLOSE, NO);
+    g_tapTopBarSideMini         = HFPrefBool(prefs,  HF_KEY_TAP_TOP_BAR_SIDE_MINI,  NO);
+    g_flingTopCornerMini        = HFPrefBool(prefs,  HF_KEY_FLING_TOP_CORNER_MINI,  NO);
     g_longPressMenuEnabled      = HFPrefBool(prefs,  HF_KEY_LONG_PRESS_MENU,     YES);
     g_gestureEnabled            = HFPrefBool(prefs,  HF_KEY_GESTURE_ENABLED,     YES);
     g_pillButtonsNormal         = HFPrefStringArray(prefs, HF_KEY_PILL_BUTTONS_NORMAL,  @[@"dock", @"mini", @"dismiss", @"close", @"fullscreen"]);
@@ -117,6 +126,9 @@ static inline void HFReloadPreferences(void) {
     g_showTouchZoneOverlay      = HFPrefBool(prefs,  HF_KEY_SHOW_TOUCH_OVERLAY,  NO);
     g_topBarInnerHeight         = HFPrefFloat(prefs, HF_KEY_TOP_BAR_INNER,       24.0, 0.0,  48.0);
     g_topBarOuterHeight         = HFPrefFloat(prefs, HF_KEY_TOP_BAR_OUTER,       14.0, 0.0,  40.0);
+    g_topBarWidth               = HFPrefFloat(prefs, HF_KEY_TOP_BAR_WIDTH,       88.0, 44.0, 180.0);
+    g_topDragBarInnerHeight     = HFPrefFloat(prefs, HF_KEY_TOP_DRAG_INNER,      24.0, 0.0,  48.0);
+    g_topDragBarOuterHeight     = HFPrefFloat(prefs, HF_KEY_TOP_DRAG_OUTER,      14.0, 0.0,  40.0);
     g_cornerInnerSize           = HFPrefFloat(prefs, HF_KEY_CORNER_INNER,        16.0, 0.0,  48.0);
     g_cornerOuterSize           = HFPrefFloat(prefs, HF_KEY_CORNER_OUTER,        24.0, 0.0,  44.0);
     g_bottomBarInnerHeight      = HFPrefFloat(prefs, HF_KEY_BOTTOM_BAR_INNER,    20.0, 0.0,  48.0);

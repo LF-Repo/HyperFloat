@@ -3,7 +3,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 
 // ── 版本与通知 ──
-#define HF_VERSION_STRING               @"1.0.7"
+#define HF_VERSION_STRING               @"1.0.8"
 #define HF_PREFS_DOMAIN                 @"com.lf.hyperfloat"
 #define HF_PREFS_CHANGED_NOTIFICATION   @"com.lf.hyperfloat/prefsChanged"
 #define HF_OPEN_TEST_WIN_NOTIFICATION   @"com.lf.hyperfloat/openTestWindow"
@@ -23,6 +23,9 @@
 
 // ── 手势与触控热区 ──
 #define HF_KEY_SIDE_DOCKING             @"HFSideDocking"
+#define HF_KEY_DISABLE_BOTTOM_BAR_QUICK_CLOSE @"HFDisableBottomBarQuickClose"
+#define HF_KEY_TAP_TOP_BAR_SIDE_MINI    @"HFTapTopBarSideMini"
+#define HF_KEY_FLING_TOP_CORNER_MINI    @"HFFlingTopCornerMini"
 #define HF_KEY_LONG_PRESS_MENU          @"HFLongPressMenu"
 #define HF_KEY_GESTURE_ENABLED          @"HFGestureEnabled"
 #define HF_KEY_PILL_BUTTONS_NORMAL      @"HFPillButtonsNormal"
@@ -31,6 +34,9 @@
 #define HF_KEY_SHOW_TOUCH_OVERLAY       @"showTouchZoneOverlay"
 #define HF_KEY_TOP_BAR_INNER            @"topBarInnerHeight"
 #define HF_KEY_TOP_BAR_OUTER            @"topBarOuterHeight"
+#define HF_KEY_TOP_BAR_WIDTH            @"topBarWidth"
+#define HF_KEY_TOP_DRAG_INNER           @"topDragBarInnerHeight"
+#define HF_KEY_TOP_DRAG_OUTER           @"topDragBarOuterHeight"
 #define HF_KEY_CORNER_INNER             @"cornerInnerSize"
 #define HF_KEY_CORNER_OUTER             @"cornerOuterSize"
 #define HF_KEY_BOTTOM_BAR_INNER         @"bottomBarInnerHeight"

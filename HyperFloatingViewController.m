@@ -751,6 +751,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     BOOL expandedActive = (expanded && sz.width > 10.0 && sz.height > 10.0);
     // 顶部横条仅在药丸未展开时激活；底部三控（底条与左右底角）即使药丸展开也常驻最上层，保证随时一拖即响应
     _topTouchOverlay.hidden = (!expandedActive || _isPillVisible);
+    _topLeftDragOverlay.hidden = (!expandedActive || _isPillVisible);
+    _topRightDragOverlay.hidden = (!expandedActive || _isPillVisible);
     _bottomTouchOverlay.hidden = !expandedActive;
     _bottomLeftCornerOverlay.hidden = !expandedActive;
     _bottomRightCornerOverlay.hidden = !expandedActive;
@@ -759,22 +761,40 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     if (!expandedActive) return;
 
+    [_windowWrapperView bringSubviewToFront:_topLeftDragOverlay];
+    [_windowWrapperView bringSubviewToFront:_topRightDragOverlay];
     [_windowWrapperView bringSubviewToFront:_topTouchOverlay];
     [_windowWrapperView bringSubviewToFront:_bottomTouchOverlay];
     [_windowWrapperView bringSubviewToFront:_bottomLeftCornerOverlay];
     [_windowWrapperView bringSubviewToFront:_bottomRightCornerOverlay];
 
-    CGFloat topInH    = g_topBarInnerHeight;
-    CGFloat topOutH   = g_topBarOuterHeight;
-    CGFloat cornerIn  = g_cornerInnerSize;
-    CGFloat cornerOut = g_cornerOuterSize;
-    CGFloat barW      = g_bottomBarWidth;
-    CGFloat barInH    = g_bottomBarInnerHeight;
-    CGFloat barOutH   = g_bottomBarOuterHeight;
+    CGFloat topInH     = g_topBarInnerHeight;
+    CGFloat topOutH    = g_topBarOuterHeight;
+    CGFloat pillW      = g_topBarWidth;
+    CGFloat dragInH    = g_topDragBarInnerHeight;
+    CGFloat dragOutH   = g_topDragBarOuterHeight;
+    CGFloat segW       = MAX(0.0, (sz.width - pillW) * 0.5);
+    CGFloat cornerIn   = g_cornerInnerSize;
+    CGFloat cornerOut  = g_cornerOuterSize;
+    CGFloat barW       = g_bottomBarWidth;
+    CGFloat barInH     = g_bottomBarInnerHeight;
+    CGFloat barOutH    = g_bottomBarOuterHeight;
 
-    _topTouchOverlay.frame = CGRectMake((sz.width - 88.0) * 0.5, -topOutH, 88.0, topInH + topOutH);
+    CGFloat pillX = (sz.width - pillW) * 0.5;
+    _topTouchOverlay.frame = CGRectMake(pillX, -topOutH, pillW, topInH + topOutH);
+    _topLeftDragOverlay.hidden = (_isPillVisible || segW <= 0.5);
+    _topRightDragOverlay.hidden = (_isPillVisible || segW <= 0.5);
+    if (segW > 0.5) {
+        _topLeftDragOverlay.frame = CGRectMake(0.0, -dragOutH, segW, dragInH + dragOutH);
+        _topRightDragOverlay.frame = CGRectMake(pillX + pillW, -dragOutH, segW, dragInH + dragOutH);
+    } else {
+        _topLeftDragOverlay.frame = CGRectZero;
+        _topRightDragOverlay.frame = CGRectZero;
+    }
     _bottomTouchOverlay.frame = CGRectMake((sz.width - barW) * 0.5, sz.height - barInH, barW, barInH + barOutH);
     [self _styleTouchZoneView:_topTouchOverlay];
+    [self _styleTouchZoneView:_topLeftDragOverlay];
+    [self _styleTouchZoneView:_topRightDragOverlay];
     [self _styleTouchZoneView:_bottomTouchOverlay];
 
     // 左右底角使用与外观弧线同形状的加粗弧形带（非正方形），同时驱动真实触控与红框显示
@@ -871,11 +891,15 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _touchBlockerView.backgroundColor = touchHitColor;
     [_containerBlurView.contentView addSubview:_touchBlockerView];
 
-    // 大窗 4 个真实触控热区视图（左右底角为精确弧形带，顶部与底部横条为窄条，与红框完全合一）
+    // 大窗真实触控热区视图（小药丸居中 + 顶部拖动条左右两段无重叠 + 底部横条 + 左右底角弧形带，与红框完全合一）
     _topTouchOverlay = [self _makeRealTouchZoneView];
+    _topLeftDragOverlay = [self _makeRealTouchZoneView];
+    _topRightDragOverlay = [self _makeRealTouchZoneView];
     _bottomTouchOverlay = [self _makeRealTouchZoneView];
     _bottomLeftCornerOverlay = [[HFCornerArcTouchView alloc] initWithFrame:CGRectZero];
     _bottomRightCornerOverlay = [[HFCornerArcTouchView alloc] initWithFrame:CGRectZero];
+    [_windowWrapperView addSubview:_topLeftDragOverlay];
+    [_windowWrapperView addSubview:_topRightDragOverlay];
     [_windowWrapperView addSubview:_topTouchOverlay];
     [_windowWrapperView addSubview:_bottomTouchOverlay];
     [_windowWrapperView addSubview:_bottomLeftCornerOverlay];
@@ -1077,8 +1101,10 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             CGPoint pt = [touch locationInView:self.windowWrapperView];
             return CGRectContainsPoint(self.windowWrapperView.bounds, pt) && !CGRectContainsPoint(_pillContainer.frame, pt);
         }
-        // 大窗态仅顶部横条真实热区视图响应点击呼出胶囊
-        return (v == _topTouchOverlay);
+        // 大窗态小药丸热区点击呼出胶囊；开启左右空白缩小开关后，顶部拖动条左右两段也响应点击
+        if (v == _topTouchOverlay) return YES;
+        if (g_tapTopBarSideMini && (v == _topLeftDragOverlay || v == _topRightDragOverlay)) return YES;
+        return NO;
     }
 
     if (gestureRecognizer == _panGesture) {
@@ -1103,7 +1129,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             _pendingPanMode = HyperPanModeNone;
             return NO;
         }
-        if (v == _topTouchOverlay) {
+        if (v == _topTouchOverlay || v == _topLeftDragOverlay || v == _topRightDragOverlay) {
             _pendingPanMode = HyperPanModeMove;
             return YES;
         }
@@ -1113,7 +1139,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     if (gestureRecognizer == _longPressGesture) {
         if (_isPillVisible) return NO;
-        return (v == _topTouchOverlay);
+        return (v == _topTouchOverlay || v == _topLeftDragOverlay || v == _topRightDragOverlay);
     }
 
     return NO;
@@ -2926,8 +2952,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             return;
         }
 
-        if (pt.y >= -g_topBarOuterHeight && pt.y <= g_topBarInnerHeight) {
+        if (!_topTouchOverlay.hidden && CGRectContainsPoint(_topTouchOverlay.frame, pt)) {
             [self _showPill];
+        } else if (g_tapTopBarSideMini && !_topLeftDragOverlay.hidden && CGRectContainsPoint(_topLeftDragOverlay.frame, pt)) {
+            [self _snapToHangUpMiniIsLeft:YES keepNearestY:YES];
+        } else if (g_tapTopBarSideMini && !_topRightDragOverlay.hidden && CGRectContainsPoint(_topRightDragOverlay.frame, pt)) {
+            [self _snapToHangUpMiniIsLeft:NO keepNearestY:YES];
         }
     }
 }
@@ -3302,8 +3332,16 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             [self _expandToFullscreen];
             return;
         }
-        // 向上快速甩出 -> 回退 Pre8 正上方带惯性飞出关闭，同时保留震动反馈
+        // 向上快速甩出 -> 开启“禁用底部横条快速上滑关闭小窗”时改为就近挂起迷你小窗；否则回退 Pre8 正上方带惯性飞出关闭，同时保留震动反馈
         if (velocity.y < -650.0) {
+            if (g_disableBottomBarQuickClose) {
+                BOOL targetLeft = armedHangUp ? snapLeft : (CGRectGetMidX(self.windowWrapperView.frame) < screenW * 0.5);
+                if (!armedHangUp) {
+                    [_actionHaptic impactOccurredWithIntensity:0.85];
+                }
+                [self _snapToHangUpMiniIsLeft:targetLeft keepNearestY:YES];
+                return;
+            }
             [_actionHaptic impactOccurredWithIntensity:0.95];
             [self _setShellOutlineVisible:NO animated:NO];
             CGRect visualFrame = self.windowWrapperView.frame;
@@ -3365,6 +3403,27 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     CGFloat projectedY = curY + velocity.y * 0.15;
 
     if (_currentState == HyperFloatingStateExpanded) {
+        if (g_flingTopCornerMini) {
+            // 用力向上甩时把横向阈值降到极低：轻微偏左/右（|vx| > 30）按方向选边，几乎笔直向上则就近选边
+            BOOL strongUpFling = (velocity.y < -600.0 && fabs(translation.y) > 20.0);
+            if (strongUpFling) {
+                BOOL isLeft = (fabs(velocity.x) > 30.0)
+                    ? (velocity.x < 0.0)
+                    : (CGRectGetMidX(curFrame) < screenW * 0.5);
+                [self _snapToHangUpMiniIsLeft:isLeft keepNearestY:NO];
+                return;
+            }
+            CGFloat speedMag = sqrt(velocity.x * velocity.x + velocity.y * velocity.y);
+            BOOL flingToRightTop = (velocity.x > 250.0 && velocity.y < -200.0 &&
+                                    speedMag > 350.0 && fabs(translation.x) > 12.0 && fabs(translation.y) > 12.0);
+            BOOL flingToLeftTop = (velocity.x < -250.0 && velocity.y < -200.0 &&
+                                   speedMag > 350.0 && fabs(translation.x) > 12.0 && fabs(translation.y) > 12.0);
+            if (flingToRightTop || flingToLeftTop) {
+                [self _snapToHangUpMiniIsLeft:flingToLeftTop keepNearestY:NO];
+                return;
+            }
+        }
+
         // 大窗变单图标贴边：必须同时满足
         // 1) 窗口已拖到屏幕左/右边缘（< 18pt）；
         // 2) 仍保留足够横向剩余冲力（|velocity.x| > 680）；

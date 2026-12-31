@@ -37,6 +37,8 @@
 
 // 大窗 4 个真实触控热区视图（挂载于 windowWrapperView 上，开启红框时直接将它们自身染红，100% 所见即所得）
 @property (nonatomic, strong) UIView *topTouchOverlay;
+@property (nonatomic, strong) UIView *topLeftDragOverlay;
+@property (nonatomic, strong) UIView *topRightDragOverlay;
 @property (nonatomic, strong) UIView *bottomTouchOverlay;
 @property (nonatomic, strong) UIView *bottomLeftCornerOverlay;
 @property (nonatomic, strong) UIView *bottomRightCornerOverlay;
