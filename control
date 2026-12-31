@@ -1,12 +1,10 @@
-Package: com.lf.hyperfloat
-Name: HyperFloat
-Version: 1.0.7
-Architecture: iphoneos-arm64e
-Author: LF, GodDancing
-Maintainer: LF, GodDancing
+Package: com.stageproto.tweak
+Name: StageProto
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Step 1 prototype - one truly resizable app window.
+Maintainer: StageProto
+Author: StageProto
 Section: Tweaks
-Homepage: https://github.com/LF-Repo/HyperFloat
-Icon: https://raw.githubusercontent.com/LF-Repo/HyperFloat/main/assets/icon.png
-Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
-Conflicts: byg.iosios.net.stheno, byg.iosios.net.o2pro, byg.iosios.net.appcardlite
-Description: 在 iPhone 上实现 HyperOS 同款小窗，完整还原自由小窗交互逻辑，支持多小窗，迷你小窗，图标挂起。
+Depends: mobilesubstrate, firmware (>= 15.0)
+Conflicts: com.lf.hyperfloat
