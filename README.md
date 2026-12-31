@@ -8,6 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Version-1.0.8-2563EB?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0--or--later-16A34A?style=flat-square" alt="License" />
   <img src="https://img.shields.io/badge/iOS-15.0%2B-4B5563?style=flat-square" alt="iOS 15.0+" />
   <img src="https://img.shields.io/badge/RootHide-arm64e-059669?style=flat-square" alt="RootHide" />
   <img src="https://img.shields.io/badge/Rootless-arm64-0284C7?style=flat-square" alt="Rootless" />
@@ -91,3 +92,7 @@
 
 - **原作者**：[LF](http://www.coolapk.com/u/23347323)（初始插件开发）
 - **二次开发**：[GodDancing](http://www.coolapk.com/u/3092723)
+
+## 开源协议
+
+本项目采用 **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** 协议开源，完整条款请参阅 [LICENSE](LICENSE)。
