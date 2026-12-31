@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 
 // Private SpringBoard / FrontBoard / RunningBoard interfaces used here
 @interface HSMSettings : NSObject
@@ -69,6 +70,42 @@ static void HSMLog(NSString *text) {
 }
 
 static const CGFloat HSMBar = 32.0;
+static CFStringRef const HSMDomain = CFSTR("com.stageproto.prefs");
+
+// Settings page and Control Centre toggle write these
+static double HSMPref(NSString *key, double fallback) {
+    CFPreferencesAppSynchronize(HSMDomain);
+    id value = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, HSMDomain));
+    return [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : fallback;
+}
+
+// Same transition as the Home gesture
+static void HSMGoHome(void) {
+    Class workspaceClass = NSClassFromString(@"SBMainWorkspace");
+    Class homeClass = NSClassFromString(@"SBHomeScreenEntity");
+    id workspace = [workspaceClass respondsToSelector:@selector(sharedInstance)]
+        ? ((id (*)(id, SEL))objc_msgSend)(workspaceClass, @selector(sharedInstance)) : nil;
+    SEL request = NSSelectorFromString(@"requestTransitionWithOptions:builder:validator:");
+    BOOL done = NO;
+    if (homeClass && [workspace respondsToSelector:request]) {
+        id home = [homeClass new];
+        void (^builder)(id) = ^(id transition) {
+            SEL modify = NSSelectorFromString(@"modifyApplicationContext:");
+            if (![transition respondsToSelector:modify]) return;
+            void (^change)(id) = ^(id context) {
+                SEL activate = NSSelectorFromString(@"setActivatingEntity:");
+                if ([context respondsToSelector:activate]) ((void (*)(id, SEL, id))objc_msgSend)(context, activate, home);
+            };
+            ((void (*)(id, SEL, id))objc_msgSend)(transition, modify, change);
+        };
+        BOOL (^validator)(id) = ^BOOL(id transition) { return YES; };
+        done = ((BOOL (*)(id, SEL, NSUInteger, id, id))objc_msgSend)(workspace, request, 0, builder, validator);
+    }
+    HSMLog([NSString stringWithFormat:@"home transition ok=%d", done]);
+    if (!done && [[UIApplication sharedApplication] respondsToSelector:@selector(_simulateHomeButtonPress)]) {
+        [[UIApplication sharedApplication] _simulateHomeButtonPress];
+    }
+}
 
 // Touches outside our views fall through to SpringBoard
 @interface HSMWindow : UIWindow
@@ -133,9 +170,28 @@ static NSString *HSMSignature(NSArray *layers) {
 @property (nonatomic, assign) BOOL minimized;
 @property (nonatomic, assign) BOOL refreshPending;
 @property (nonatomic, assign) BOOL closed;
+@property (nonatomic, assign) BOOL ready;
 @end
 
 @implementation HSMApp
+
+// The keyboard layer is drawn in the panel's portrait coordinates, so turn it to match the screen
+- (void)placeKeyboard:(UIView *)host {
+    id<UICoordinateSpace> panel = [UIScreen mainScreen].fixedCoordinateSpace;
+    CGPoint a = [self.keyboard convertPoint:CGPointZero fromCoordinateSpace:panel];
+    CGPoint b = [self.keyboard convertPoint:CGPointMake(100, 0) fromCoordinateSpace:panel];
+    CGFloat angle = atan2(b.y - a.y, b.x - a.x);
+    if (fabs(angle) < 0.1) {
+        NSInteger o = [[UIApplication sharedApplication] activeInterfaceOrientation];
+        angle = (o == UIInterfaceOrientationLandscapeLeft) ? M_PI_2 : -M_PI_2;
+    }
+    if (HSMPref(@"flipKeyboard", 0) > 0) angle += M_PI;
+    CGRect fixed = panel.bounds;
+    host.bounds = CGRectMake(0, 0, MIN(fixed.size.width, fixed.size.height), MAX(fixed.size.width, fixed.size.height));
+    host.center = CGPointMake(CGRectGetMidX(self.keyboard.bounds), CGRectGetMidY(self.keyboard.bounds));
+    host.transform = CGAffineTransformMakeRotation(angle);
+    HSMLog([NSString stringWithFormat:@"keyboard angle %.2f", angle]);
+}
 
 // Window layers go into the card, keyboard layers go onto the full screen
 - (void)rebuild {
@@ -150,8 +206,7 @@ static NSString *HSMSignature(NSArray *layers) {
     if ([signature isEqualToString:self.signature]) return;
     self.signature = signature;
 
-    [self.content.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
-    [self.keyboard.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+    NSArray *stale = [self.content.subviews arrayByAddingObjectsFromArray:self.keyboard.subviews];
     for (id layer in layers) {
         BOOL isKeyboard = [[layer description] containsString:@"type: keyboard"];
         Class cls = NSClassFromString(isKeyboard ? @"_UIKeyboardLayerHostView" : @"_UIContextLayerHostView");
@@ -166,10 +221,15 @@ static NSString *HSMSignature(NSArray *layers) {
         HSMLog([NSString stringWithFormat:@"layer %@ host=%@", [layer description], NSStringFromClass([host class])]);
         if (!host) continue;
         UIView *parent = isKeyboard ? (UIView *)self.keyboard : self.content;
-        host.frame = parent.bounds;
-        host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [parent addSubview:host];
+        if (isKeyboard) {
+            [self placeKeyboard:host];
+        } else {
+            host.frame = parent.bounds;
+            host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        }
     }
+    [stale makeObjectsPerformSelector:@selector(removeFromSuperview)];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
@@ -221,6 +281,13 @@ static NSString *HSMSignature(NSArray *layers) {
 @interface HSMController : NSObject
 @property (nonatomic, strong) HSMWindow *window;
 @property (nonatomic, strong) NSMutableArray<HSMApp *> *apps;
+@property (nonatomic, strong) UIButton *button;
+@property (nonatomic, strong) UIView *tab;
+@property (nonatomic, strong) UIView *edge;
+@property (nonatomic, assign) BOOL thumbnailsHidden;
+@property (nonatomic, copy) NSString *lastFront;
+@property (nonatomic, copy) NSString *pendingFront;
+@property (nonatomic, assign) CFAbsoluteTime busyUntil;
 @end
 
 @implementation HSMController
@@ -245,14 +312,36 @@ static NSString *HSMSignature(NSArray *layers) {
     self.window.rootViewController = [UIViewController new];
     self.window.hidden = NO;
 
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    button.frame = CGRectMake(8, 40, 44, 44);
-    button.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.6];
-    button.layer.cornerRadius = 22;
-    button.tintColor = [UIColor whiteColor];
-    [button setTitle:@"\u25A3" forState:UIControlStateNormal];
-    [button addTarget:self action:@selector(openFrontApp) forControlEvents:UIControlEventTouchUpInside];
-    [self.window.rootViewController.view addSubview:button];
+    UIView *root = self.window.rootViewController.view;
+    CGRect screen = [UIScreen mainScreen].bounds;
+    CGFloat width = MAX(screen.size.width, screen.size.height), height = MIN(screen.size.width, screen.size.height);
+
+    self.button = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.button.frame = CGRectMake(width - 72, height / 2.0 - 22, 44, 44);
+    self.button.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.75];
+    self.button.layer.cornerRadius = 22;
+    self.button.tintColor = [UIColor whiteColor];
+    self.button.hidden = YES;
+    [self.button setTitle:@"\u25A3" forState:UIControlStateNormal];
+    [self.button addTarget:self action:@selector(openFrontApp) forControlEvents:UIControlEventTouchUpInside];
+
+    self.tab = [[UIView alloc] initWithFrame:CGRectMake(width - 18, height / 2.0 - 40, 18, 80)];
+    UIView *pill = [[UIView alloc] initWithFrame:CGRectMake(9, 16, 5, 48)];
+    pill.backgroundColor = [UIColor colorWithWhite:0.6 alpha:0.8];
+    pill.layer.cornerRadius = 2.5;
+    [self.tab addSubview:pill];
+    [self.tab addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(showButton)]];
+
+    self.edge = [[UIView alloc] initWithFrame:CGRectMake(0, 60, 14, height - 120)];
+    self.edge.hidden = YES;
+    UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(edgeHeld:)];
+    hold.minimumPressDuration = 0.3;
+    hold.allowableMovement = 2000;
+    [self.edge addGestureRecognizer:hold];
+
+    [root addSubview:self.tab];
+    [root addSubview:self.button];
+    [root addSubview:self.edge];
     [self orient];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(rotated)
                                                  name:UIDeviceOrientationDidChangeNotification object:nil];
@@ -278,10 +367,21 @@ static NSString *HSMSignature(NSArray *layers) {
     HSMLog([NSString stringWithFormat:@"screen %@", NSStringFromCGRect(b)]);
 }
 
+- (void)showButton {
+    self.button.hidden = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideButton) object:nil];
+    [self performSelector:@selector(hideButton) withObject:nil afterDelay:HSMPref(@"hideDelay", 4)];
+}
+
+- (void)hideButton {
+    self.button.hidden = YES;
+}
+
 - (void)openFrontApp {
+    [self hideButton];
     SBApplication *app = [[UIApplication sharedApplication] _accessibilityFrontMostApplication];
     NSString *bundleID = [app bundleIdentifier];
-    if (!bundleID || self.apps.count >= 3) return;
+    if (!bundleID || self.apps.count >= (NSUInteger)HSMPref(@"maxWindows", 3)) return;
     for (HSMApp *item in self.apps) if ([item.bundleID isEqualToString:bundleID]) return;
 
     __block FBScene *found = nil;
@@ -315,15 +415,25 @@ static NSString *HSMSignature(NSArray *layers) {
         }
     }
 
-    if ([[UIApplication sharedApplication] respondsToSelector:@selector(_simulateHomeButtonPress)]) {
-        [[UIApplication sharedApplication] _simulateHomeButtonPress];
-    }
+    self.busyUntil = CFAbsoluteTimeGetCurrent() + 2.0;
+    HSMGoHome();
     [self buildCard:item];
+    item.card.alpha = 0;
     [self.apps addObject:item];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // Attach after the Home animation, and show the window only once it has content
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (item.closed) return;
         [item applySize];
         [item rebuild];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (item.closed) return;
+            item.ready = YES;
+            item.card.transform = CGAffineTransformMakeScale(0.92, 0.92);
+            [UIView animateWithDuration:0.2 animations:^{
+                item.card.alpha = 1;
+                item.card.transform = CGAffineTransformIdentity;
+            }];
+        });
     });
 }
 
@@ -338,23 +448,24 @@ static NSString *HSMSignature(NSArray *layers) {
 
 - (void)buildCard:(HSMApp *)item {
     CGFloat step = self.apps.count * 48.0;
-    item.card = [[UIView alloc] initWithFrame:CGRectMake(190 + step, 60 + step, 600, 440 + HSMBar)];
+    item.card = [[UIView alloc] initWithFrame:CGRectMake(190 + step, 60 + step, HSMPref(@"windowWidth", 600), 440 + HSMBar)];
     item.card.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1.0];
     item.card.layer.cornerRadius = 12;
     item.card.clipsToBounds = YES;
 
-    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 600, HSMBar)];
+    CGFloat w = item.card.bounds.size.width;
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, HSMBar)];
     bar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [bar addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(move:)]];
     [bar addSubview:[self barButton:@"\u2715" x:0 action:@selector(closeTapped:)]];
     [bar addSubview:[self barButton:@"\u2212" x:44 action:@selector(minimizeTapped:)]];
     [item.card addSubview:bar];
 
-    item.content = [[UIView alloc] initWithFrame:CGRectMake(0, HSMBar, 600, 440)];
+    item.content = [[UIView alloc] initWithFrame:CGRectMake(0, HSMBar, w, 440)];
     item.content.clipsToBounds = YES;
     [item.card addSubview:item.content];
 
-    item.handle = [[UIView alloc] initWithFrame:CGRectMake(600 - 36, 440 + HSMBar - 36, 36, 36)];
+    item.handle = [[UIView alloc] initWithFrame:CGRectMake(w - 36, 440 + HSMBar - 36, 36, 36)];
     item.handle.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.5];
     item.handle.layer.cornerRadius = 10;
     [item.handle addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(resize:)]];
@@ -379,15 +490,35 @@ static NSString *HSMSignature(NSArray *layers) {
 
 // Thumbnails are the same live views, scaled down and stacked on the left
 - (void)layoutThumbnails {
-    CGFloat y = 96;
+    CGFloat y = 96, wide = HSMPref(@"thumbWidth", 100);
+    BOOL any = NO;
     for (HSMApp *item in self.apps) {
         if (!item.minimized) continue;
-        CGFloat scale = 150.0 / item.card.bounds.size.width;
+        any = YES;
+        CGFloat scale = wide / item.card.bounds.size.width;
         CGFloat height = item.card.bounds.size.height * scale;
         item.card.transform = CGAffineTransformMakeScale(scale, scale);
-        item.card.center = CGPointMake(8 + 75, y + height / 2.0);
-        y += height + 12;
+        item.card.center = CGPointMake(self.thumbnailsHidden ? -wide : 8 + wide / 2.0, y + height / 2.0);
+        y += height + 10;
     }
+    self.edge.hidden = !(any && self.thumbnailsHidden);
+    [self.window.rootViewController.view bringSubviewToFront:self.edge];
+}
+
+- (void)showThumbnails {
+    self.thumbnailsHidden = NO;
+    [UIView animateWithDuration:0.25 animations:^{ [self layoutThumbnails]; }];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideThumbnails) object:nil];
+    [self performSelector:@selector(hideThumbnails) withObject:nil afterDelay:HSMPref(@"hideDelay", 4)];
+}
+
+- (void)hideThumbnails {
+    self.thumbnailsHidden = YES;
+    [UIView animateWithDuration:0.25 animations:^{ [self layoutThumbnails]; }];
+}
+
+- (void)edgeHeld:(UILongPressGestureRecognizer *)hold {
+    if (hold.state == UIGestureRecognizerStateBegan) [self showThumbnails];
 }
 
 - (void)minimizeTapped:(UIButton *)sender {
@@ -399,12 +530,15 @@ static NSString *HSMSignature(NSArray *layers) {
     item.cover = [[UIView alloc] initWithFrame:item.card.bounds];
     [item.cover addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(restore:)]];
     [item.card addSubview:item.cover];
-    [UIView animateWithDuration:0.25 animations:^{ [self layoutThumbnails]; }];
+    [self showThumbnails];
 }
 
 - (void)restore:(UITapGestureRecognizer *)tap {
-    HSMApp *item = [self appForView:tap.view];
-    if (!item) return;
+    [self restoreItem:[self appForView:tap.view]];
+}
+
+- (void)restoreItem:(HSMApp *)item {
+    if (!item.minimized) return;
     item.minimized = NO;
     item.keyboard.hidden = NO;
     [item.cover removeFromSuperview];
@@ -469,20 +603,45 @@ static NSString *HSMSignature(NSArray *layers) {
     [self layoutThumbnails];
 }
 
-// Gives back an app opened full screen, and re-applies settings that iPadOS has reset
+// Window mode, giving apps back, and re-applying settings that iPadOS has reset
 - (void)tick {
     NSString *front = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
-    for (HSMApp *item in [self.apps copy]) {
-        if (CGRectIsEmpty(item.sceneFrame) || item.content.subviews.count == 0) {
-            [item rebuild];
-            continue;
-        }
-        if ([item.bundleID isEqualToString:front]) {
-            [self close:item background:NO];
-        } else if (![[item.scene settings] isForeground] || !CGRectEqualToRect([[item.scene settings] frame], item.sceneFrame)) {
-            [item pushSettings];
-        }
+    for (HSMApp *item in self.apps) {
+        if (!item.ready) continue;
+        if (![[item.scene settings] isForeground]
+            || !CGSizeEqualToSize([[item.scene settings] frame].size, item.sceneFrame.size)) [item pushSettings];
     }
+    if (CFAbsoluteTimeGetCurrent() < self.busyUntil) return;
+    if (!front) {
+        self.lastFront = nil;
+        self.pendingFront = nil;
+        return;
+    }
+    BOOL windowMode = HSMPref(@"openInWindow", 0) > 0;
+    for (HSMApp *item in [self.apps copy]) {
+        if (!item.ready || ![item.bundleID isEqualToString:front]) continue;
+        if (windowMode) {
+            self.busyUntil = CFAbsoluteTimeGetCurrent() + 1.5;
+            HSMGoHome();
+            [self restoreItem:item];
+            [self raise:item];
+        } else {
+            [self close:item background:NO];
+        }
+        return;
+    }
+    // Only an app opened from the Home Screen or Dock, once it has settled
+    if (windowMode && !self.lastFront) {
+        if ([front isEqualToString:self.pendingFront]) {
+            self.lastFront = front;
+            self.pendingFront = nil;
+            [self openFrontApp];
+        } else {
+            self.pendingFront = front;
+        }
+        return;
+    }
+    self.lastFront = front;
 }
 
 @end
