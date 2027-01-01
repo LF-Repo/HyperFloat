@@ -182,27 +182,29 @@ static inline void HFLogImpl(NSString *format, ...) {
     va_end(args);
     NSLog(@"[HyperFloat] %@", msg);
     @try {
-        static NSDateFormatter *fmt = nil;
-        static dispatch_once_t onceToken;
-        dispatch_once(&onceToken, ^{
-            fmt = [[NSDateFormatter alloc] init];
-            fmt.dateFormat = @"HH:mm:ss.SSS";
-        });
-        NSString *dir = HFLogDirectoryPath();
-        NSFileManager *fm = [NSFileManager defaultManager];
-        if (![fm fileExistsAtPath:dir]) {
-            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-        }
-        NSString *line = [NSString stringWithFormat:@"%@ [HyperFloat] %@\n", [fmt stringFromDate:[NSDate date]], msg];
-        NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
-        NSString *logPath = HFLogFilePath();
-        if ([fm fileExistsAtPath:logPath]) {
-            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:logPath];
-            [fh seekToEndOfFile];
-            [fh writeData:data];
-            [fh closeFile];
-        } else {
-            [data writeToFile:logPath atomically:NO];
+        @synchronized(@"HFLogLock") {
+            static NSDateFormatter *fmt = nil;
+            static dispatch_once_t onceToken;
+            dispatch_once(&onceToken, ^{
+                fmt = [[NSDateFormatter alloc] init];
+                fmt.dateFormat = @"HH:mm:ss.SSS";
+            });
+            NSString *dir = HFLogDirectoryPath();
+            NSFileManager *fm = [NSFileManager defaultManager];
+            if (![fm fileExistsAtPath:dir]) {
+                [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            }
+            NSString *line = [NSString stringWithFormat:@"%@ [HyperFloat] %@\n", [fmt stringFromDate:[NSDate date]], msg];
+            NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+            NSString *logPath = HFLogFilePath();
+            if ([fm fileExistsAtPath:logPath]) {
+                NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:logPath];
+                [fh seekToEndOfFile];
+                [fh writeData:data];
+                [fh closeFile];
+            } else {
+                [data writeToFile:logPath atomically:NO];
+            }
         }
     } @catch (__unused NSException *e) {
     }
