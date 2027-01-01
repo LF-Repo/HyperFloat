@@ -1020,6 +1020,16 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
     rowBlur[@"hfToggle"] = @([p[HF_KEY_BLUR_BACKGROUND] boolValue]);
     rowBlur[@"hfPrefKey"] = HF_KEY_BLUR_BACKGROUND;
 
+    NSMutableDictionary *rowKeepInNC = [HFRow(@"keepInNC", @"通知中心保留小窗",
+        nil, @"bell", 44, NO, NO) mutableCopy];
+    rowKeepInNC[@"hfToggle"] = @([p[HF_KEY_KEEP_IN_NC] boolValue]);
+    rowKeepInNC[@"hfPrefKey"] = HF_KEY_KEEP_IN_NC;
+
+    NSMutableDictionary *rowKeepInCC = [HFRow(@"keepInCC", @"控制中心保留小窗",
+        nil, @"switch.2", 44, NO, NO) mutableCopy];
+    rowKeepInCC[@"hfToggle"] = @([p[HF_KEY_KEEP_IN_CC] boolValue]);
+    rowKeepInCC[@"hfPrefKey"] = HF_KEY_KEEP_IN_CC;
+
     NSMutableDictionary *rowFreeResize = [HFRow(@"freeResize", @"自由小窗",
         @"等比居中填充裁切", @"aspectratio", 50, NO, NO) mutableCopy];
     rowFreeResize[@"hfToggle"] = @([p[HF_KEY_FREE_RESIZE] boolValue]);
@@ -1096,7 +1106,7 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
     // ── 各分组装配（按新分类整理） ──
     NSArray *windowSec     = @[rowSingle, rowMax, rowFreeResize, rowSide, rowDoubleTapMiniFullscreen, rowDoubleTapMiniInterval, rowDisableBottomQuickClose, rowTapTopSideMini, rowFlingTopCornerMini];
     NSArray *invokeSec     = @[rowNotifFloat, rowGesture, rowSwitcher, rowIconMenu];
-    NSArray *appearanceSec = @[rowCR, rowMW, rowSwitcherIconScale, rowBlur, rowKbd];
+    NSArray *appearanceSec = @[rowCR, rowMW, rowSwitcherIconScale, rowBlur, rowKeepInNC, rowKeepInCC, rowKbd];
     NSArray *customizeSec  = @[rowTouchZoneMode, rowTouchZones, rowPillEditor];
 
     // ── 兼容性 ──

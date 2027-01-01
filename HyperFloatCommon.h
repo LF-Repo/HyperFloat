@@ -36,6 +36,8 @@ extern CGFloat g_cornerRadius;
 extern CGFloat g_miniWindowWidth;
 extern CGFloat g_switcherIconScale;
 extern BOOL g_blurBackgroundEnabled;
+extern BOOL g_keepWindowInNC;
+extern BOOL g_keepWindowInCC;
 extern BOOL g_freeResizeEnabled;
 extern BOOL g_keyboardInWindowEnabled;
 
@@ -138,6 +140,8 @@ static inline void HFReloadPreferences(void) {
     g_miniWindowWidth           = HFPrefFloat(prefs, HF_KEY_MINI_WINDOW_WIDTH,   110.0, 60.0, 200.0);
     g_switcherIconScale         = HFPrefFloat(prefs, HF_KEY_SWITCHER_ICON_SCALE, 100.0, 25.0, 200.0);
     g_blurBackgroundEnabled     = HFPrefBool(prefs,  HF_KEY_BLUR_BACKGROUND,     YES);
+    g_keepWindowInNC            = HFPrefBool(prefs,  HF_KEY_KEEP_IN_NC,          YES);
+    g_keepWindowInCC            = HFPrefBool(prefs,  HF_KEY_KEEP_IN_CC,          YES);
     g_freeResizeEnabled         = HFPrefBool(prefs,  HF_KEY_FREE_RESIZE,         YES);
     g_keyboardInWindowEnabled   = HFPrefBool(prefs,  HF_KEY_KEYBOARD_IN_WINDOW,  NO);
 

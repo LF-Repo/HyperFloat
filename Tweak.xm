@@ -38,6 +38,8 @@ CGFloat g_cornerRadius = 28.0;
 CGFloat g_miniWindowWidth = 110.0;
 CGFloat g_switcherIconScale = 100.0;
 BOOL g_blurBackgroundEnabled = YES;
+BOOL g_keepWindowInNC = YES;
+BOOL g_keepWindowInCC = YES;
 BOOL g_freeResizeEnabled = YES;
 BOOL g_keyboardInWindowEnabled = NO;
 
@@ -395,6 +397,39 @@ static void HFHideAllForScreenOffOrLock(void) {
     }
 }
 
+static void HFHideAllForNotificationCenter(BOOL animated) {
+    void (^hideBlock)(void) = ^{
+        [[HyperWindowManager sharedManager] hideAllForNotificationCenterAnimated:animated];
+    };
+    if ([NSThread isMainThread]) {
+        hideBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), hideBlock);
+    }
+}
+
+static void HFHideAllForControlCenter(BOOL animated) {
+    void (^hideBlock)(void) = ^{
+        [[HyperWindowManager sharedManager] hideAllForControlCenterAnimated:animated];
+    };
+    if ([NSThread isMainThread]) {
+        hideBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), hideBlock);
+    }
+}
+
+static void HFRestoreAllAfterControlCenter(BOOL animated) {
+    void (^restoreBlock)(void) = ^{
+        [[HyperWindowManager sharedManager] restoreAllAfterControlCenterAnimated:animated];
+    };
+    if ([NSThread isMainThread]) {
+        restoreBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), restoreBlock);
+    }
+}
+
 static BOOL HFIsScreenOffOrDimmed(void) {
     if (g_hfScreenBlanked) return YES;
     Class blCls = NSClassFromString(@"SBBacklightController");
@@ -448,6 +483,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
             return;
         }
         [[HyperWindowManager sharedManager] restoreAllAfterUnlock];
+        [[HyperWindowManager sharedManager] restoreAllAfterNotificationCenterAnimated:YES];
         [[HyperWindowManager sharedManager] refreshVisibleScenesAfterCoverSheetDismiss];
     };
     if ([NSThread isMainThread]) {
@@ -482,6 +518,8 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
         // 仅在真正息屏或密码锁屏时才隐藏小窗，亮屏下拉通知中心保持正常显示
         if (HFIsScreenOffOrDimmed() || HFIsDevicePasscodeLocked(self)) {
             HFHideAllForScreenOffOrLock();
+        } else if (!g_keepWindowInNC) {
+            HFHideAllForNotificationCenter(YES);
         }
     } else {
         HFTryRestoreAfterUnlockIfCoverSheetDismissed();
@@ -492,21 +530,62 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 
 %hook SBCoverSheetPresentationManager
 
+- (void)_notifyDelegateWillPresent {
+    %orig;
+    if (!g_keepWindowInNC) {
+        HFHideAllForNotificationCenter(YES);
+    }
+}
+
 - (void)_notifyDelegateDidDismiss {
     %orig;
     HFTryRestoreAfterUnlockIfCoverSheetDismissed();
 }
 
 - (void)setCoverSheetPresented:(BOOL)presented animated:(BOOL)animated options:(unsigned long long)options withCompletion:(void (^)(void))completion {
-    if (!presented) {
+    if (presented) {
+        if (!g_keepWindowInNC) {
+            HFHideAllForNotificationCenter(animated);
+        }
+        %orig;
+    } else {
         void (^wrapped)(void) = ^{
             if (completion) completion();
             HFTryRestoreAfterUnlockIfCoverSheetDismissed();
         };
         %orig(presented, animated, options, wrapped);
-    } else {
-        %orig;
     }
+}
+
+%end
+
+%hook SBControlCenterController
+
+- (void)_willPresent {
+    %orig;
+    if (!g_keepWindowInCC) {
+        HFHideAllForControlCenter(YES);
+    }
+}
+
+- (void)presentAnimated:(BOOL)animated completion:(id)completion {
+    if (!g_keepWindowInCC) {
+        HFHideAllForControlCenter(animated);
+    }
+    %orig;
+}
+
+- (void)_didDismiss {
+    %orig;
+    HFRestoreAllAfterControlCenter(YES);
+}
+
+- (void)dismissAnimated:(BOOL)animated completion:(void (^)(void))completion {
+    void (^wrapped)(void) = ^{
+        if (completion) completion();
+        HFRestoreAllAfterControlCenter(animated);
+    };
+    %orig(animated, wrapped);
 }
 
 %end

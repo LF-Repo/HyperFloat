@@ -73,6 +73,10 @@
 
 // 锁屏自动隐藏标记（息屏/锁屏隐藏，解锁后自动恢复显示并刷新 Scene）
 @property (nonatomic, assign) BOOL hiddenForLockScreen;
+// 通知中心自动隐藏标记（下拉通知中心渐变隐藏，收起后渐变恢复）
+@property (nonatomic, assign) BOOL hiddenForNotificationCenter;
+// 控制中心自动隐藏标记（下拉控制中心渐变隐藏，收起后渐变恢复）
+@property (nonatomic, assign) BOOL hiddenForControlCenter;
 
 - (CGRect)hyperLogicalScreenBounds;
 - (CGRect)hyperPhysicalScreenBounds;
@@ -91,6 +95,10 @@
 - (void)dismissWithShrinkAnimation;
 - (void)hideForLockScreen;
 - (void)restoreAfterUnlock;
+- (void)hideForNotificationCenterAnimated:(BOOL)animated;
+- (void)restoreAfterNotificationCenterAnimated:(BOOL)animated;
+- (void)hideForControlCenterAnimated:(BOOL)animated;
+- (void)restoreAfterControlCenterAnimated:(BOOL)animated;
 - (void)refreshHostedSceneIfVisible;
 
 @end

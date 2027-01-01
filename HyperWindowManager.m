@@ -411,7 +411,7 @@
 
 - (void)hideAllForLockScreen {
     for (HyperFloatingWindow *w in [_windows copy]) {
-        if (!w.isHidden && w.hyperVC.currentState != HyperFloatingStateHidden) {
+        if ((!w.isHidden || w.hyperVC.hiddenForNotificationCenter || w.hyperVC.hiddenForControlCenter) && w.hyperVC.currentState != HyperFloatingStateHidden) {
             [w.hyperVC hideForLockScreen];
         }
     }
@@ -424,6 +424,38 @@
         }
     }
     [self _syncActiveCameraGrant];
+}
+
+- (void)hideAllForNotificationCenterAnimated:(BOOL)animated {
+    for (HyperFloatingWindow *w in [_windows copy]) {
+        if (!w.hyperVC.hiddenForLockScreen && !w.hyperVC.hiddenForNotificationCenter && w.hyperVC.currentState != HyperFloatingStateHidden) {
+            [w.hyperVC hideForNotificationCenterAnimated:animated];
+        }
+    }
+}
+
+- (void)restoreAllAfterNotificationCenterAnimated:(BOOL)animated {
+    for (HyperFloatingWindow *w in [_windows copy]) {
+        if (w.hyperVC.hiddenForNotificationCenter && !w.hyperVC.hiddenForLockScreen && w.hyperVC.currentState != HyperFloatingStateHidden) {
+            [w.hyperVC restoreAfterNotificationCenterAnimated:animated];
+        }
+    }
+}
+
+- (void)hideAllForControlCenterAnimated:(BOOL)animated {
+    for (HyperFloatingWindow *w in [_windows copy]) {
+        if (!w.hyperVC.hiddenForLockScreen && !w.hyperVC.hiddenForControlCenter && w.hyperVC.currentState != HyperFloatingStateHidden) {
+            [w.hyperVC hideForControlCenterAnimated:animated];
+        }
+    }
+}
+
+- (void)restoreAllAfterControlCenterAnimated:(BOOL)animated {
+    for (HyperFloatingWindow *w in [_windows copy]) {
+        if (w.hyperVC.hiddenForControlCenter && !w.hyperVC.hiddenForLockScreen && w.hyperVC.currentState != HyperFloatingStateHidden) {
+            [w.hyperVC restoreAfterControlCenterAnimated:animated];
+        }
+    }
 }
 
 - (void)refreshVisibleScenesAfterCoverSheetDismiss {

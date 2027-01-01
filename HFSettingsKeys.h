@@ -28,6 +28,8 @@
 #define HF_KEY_MINI_WINDOW_WIDTH        @"HFMiniWindowWidth"
 #define HF_KEY_SWITCHER_ICON_SCALE      @"HFSwitcherIconScale"
 #define HF_KEY_BLUR_BACKGROUND          @"HFBlurBackground"
+#define HF_KEY_KEEP_IN_NC               @"HFKeepWindowInNC"
+#define HF_KEY_KEEP_IN_CC               @"HFKeepWindowInCC"
 #define HF_KEY_FREE_RESIZE              @"HFFreeResizeEnabled"
 #define HF_KEY_KEYBOARD_IN_WINDOW       @"keyboardInWindowEnabled"
 

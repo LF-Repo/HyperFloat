@@ -26,6 +26,10 @@
 - (void)handleHostedSceneDidInvalidate:(id)scene;
 - (void)hideAllForLockScreen;
 - (void)restoreAllAfterUnlock;
+- (void)hideAllForNotificationCenterAnimated:(BOOL)animated;
+- (void)restoreAllAfterNotificationCenterAnimated:(BOOL)animated;
+- (void)hideAllForControlCenterAnimated:(BOOL)animated;
+- (void)restoreAllAfterControlCenterAnimated:(BOOL)animated;
 - (void)refreshVisibleScenesAfterCoverSheetDismiss;
 - (void)handleFrontDisplayDidChangeToBundleID:(NSString *)bundleID;
 

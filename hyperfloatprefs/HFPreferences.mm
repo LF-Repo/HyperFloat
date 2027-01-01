@@ -34,6 +34,8 @@ NSDictionary *HFBundleDefaultPreferences(void) {
         HF_KEY_MINI_WINDOW_WIDTH:    @110,
         HF_KEY_SWITCHER_ICON_SCALE:  @100,
         HF_KEY_BLUR_BACKGROUND:      @YES,
+        HF_KEY_KEEP_IN_NC:           @YES,
+        HF_KEY_KEEP_IN_CC:           @YES,
         HF_KEY_FREE_RESIZE:          @YES,
         HF_KEY_KEYBOARD_IN_WINDOW:   @NO,
 

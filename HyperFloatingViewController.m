@@ -2797,6 +2797,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     _currentState = HyperFloatingStateHidden;
     self.hiddenForLockScreen = NO;
+    self.hiddenForNotificationCenter = NO;
+    self.hiddenForControlCenter = NO;
     __weak typeof(self) weakSelf = self;
     [UIView animateWithDuration:0.22
                           delay:0.0
@@ -2822,10 +2824,89 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 - (void)hideForLockScreen {
     if (_currentState == HyperFloatingStateHidden) return;
     self.hiddenForLockScreen = YES;
+    self.hiddenForNotificationCenter = NO;
+    self.hiddenForControlCenter = NO;
     [self _invalidateForegroundAssertions];
     [self _invalidateKeyboardExtensionAssertions];
     [self _hidePillImmediately];
     self.view.window.hidden = YES;
+}
+
+- (void)_fadeOutWindowForOverlayAnimated:(BOOL)animated {
+    [self _hidePillImmediately];
+    HyperFloatingWindow *win = (HyperFloatingWindow *)self.view.window;
+    if (!win) return;
+    win.userInteractionEnabled = NO;
+    if (!animated) {
+        win.alpha = 0.0;
+        win.hidden = YES;
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    [UIView animateWithDuration:0.22
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        HyperFloatingWindow *w = (HyperFloatingWindow *)weakSelf.view.window;
+        if (w) w.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if ((strongSelf.hiddenForNotificationCenter || strongSelf.hiddenForControlCenter) && !strongSelf.hiddenForLockScreen) {
+            HyperFloatingWindow *w = (HyperFloatingWindow *)strongSelf.view.window;
+            if (w) w.hidden = YES;
+        }
+    }];
+}
+
+- (void)_fadeInWindowFromOverlayAnimated:(BOOL)animated {
+    HyperFloatingWindow *win = (HyperFloatingWindow *)self.view.window;
+    if (!win) return;
+    [win ensureBoundToMainScene];
+    win.hidden = NO;
+    win.userInteractionEnabled = YES;
+    if (!animated) {
+        win.alpha = 1.0;
+        return;
+    }
+    [UIView animateWithDuration:0.25
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        win.alpha = 1.0;
+    } completion:nil];
+}
+
+- (void)hideForNotificationCenterAnimated:(BOOL)animated {
+    if (_currentState == HyperFloatingStateHidden || self.hiddenForLockScreen || self.hiddenForNotificationCenter) return;
+    self.hiddenForNotificationCenter = YES;
+    if (!self.hiddenForControlCenter) {
+        [self _fadeOutWindowForOverlayAnimated:animated];
+    }
+}
+
+- (void)restoreAfterNotificationCenterAnimated:(BOOL)animated {
+    if (!self.hiddenForNotificationCenter || self.hiddenForLockScreen || _currentState == HyperFloatingStateHidden) return;
+    self.hiddenForNotificationCenter = NO;
+    if (!self.hiddenForControlCenter) {
+        [self _fadeInWindowFromOverlayAnimated:animated];
+    }
+}
+
+- (void)hideForControlCenterAnimated:(BOOL)animated {
+    if (_currentState == HyperFloatingStateHidden || self.hiddenForLockScreen || self.hiddenForControlCenter) return;
+    self.hiddenForControlCenter = YES;
+    if (!self.hiddenForNotificationCenter) {
+        [self _fadeOutWindowForOverlayAnimated:animated];
+    }
+}
+
+- (void)restoreAfterControlCenterAnimated:(BOOL)animated {
+    if (!self.hiddenForControlCenter || self.hiddenForLockScreen || _currentState == HyperFloatingStateHidden) return;
+    self.hiddenForControlCenter = NO;
+    if (!self.hiddenForNotificationCenter) {
+        [self _fadeInWindowFromOverlayAnimated:animated];
+    }
 }
 
 - (void)_refreshHostedSceneAfterUnlock {
@@ -2912,6 +2993,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
         w.hidden = NO;
         w.alpha = 1.0;
+        w.userInteractionEnabled = YES;
 
         BOOL isExpanded = (strongSelf.currentState == HyperFloatingStateExpanded);
         [UIView animateWithDuration:0.42
