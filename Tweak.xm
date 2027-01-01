@@ -749,7 +749,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
         if (g_debugLogEnabled) {
             HFLog(@"[FBScene.didUpdateClientSettings] main=%d ident=%@", [NSThread isMainThread], ident);
         }
-        if (!clientSettings || !ident.length || ![[HyperWindowManager sharedManager] hasVisibleWindows]) return;
+        if (!clientSettings || !ident.length) return;
         UIInterfaceOrientation cOri = UIInterfaceOrientationUnknown;
         UIInterfaceOrientation sOri = UIInterfaceOrientationUnknown;
         @try {
@@ -764,23 +764,26 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
             return;
         }
         if (!HFIsConcreteOrientation(cOri) || !HFIsConcreteOrientation(sOri)) return;
-        if (cOri == sOri || cOri == g_hfActiveOrientation) return;
-        // 系统刚完成横竖屏切换后的 0.8s 内，前台 App 的 clientSettings.interfaceOrientation 可能短暂滞留在旧方向，
-        // 必须忽略，避免误将小窗掰回旧方向后又等待 1.0s 兜底纠偏。
-        if (HFUsesIncrementalWindowRotation() && CACurrentMediaTime() - g_hfLastSystemOriUpdateTs < 0.8) return;
+        if (cOri == sOri) return;
 
-        UIApplication *sbApp = [UIApplication sharedApplication];
-        id frontApp = [sbApp respondsToSelector:@selector(_accessibilityFrontMostApplication)]
-            ? [sbApp _accessibilityFrontMostApplication] : nil;
-        NSString *frontBid = (frontApp && [frontApp respondsToSelector:@selector(bundleIdentifier)])
-            ? [frontApp bundleIdentifier] : nil;
-        if (!frontBid.length || [frontBid isEqualToString:@"com.apple.springboard"]) return;
-        if (![ident containsString:frontBid]) return;
-
-        HFLog(@"[EarlyRotate] frontApp=%@ cOri=%ld sOri=%ld -> sync floating windows early",
-              frontBid, (long)cOri, (long)sOri);
+        NSString *identCopy = [ident copy];
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (![[HyperWindowManager sharedManager] hasVisibleWindows]) return;
             if (cOri == g_hfActiveOrientation) return;
+            // 系统刚完成横竖屏切换后的 0.8s 内，前台 App 的 clientSettings.interfaceOrientation 可能短暂滞留在旧方向，
+            // 必须忽略，避免误将小窗掰回旧方向后又等待 1.0s 兜底纠偏。
+            if (HFUsesIncrementalWindowRotation() && CACurrentMediaTime() - g_hfLastSystemOriUpdateTs < 0.8) return;
+
+            UIApplication *sbApp = [UIApplication sharedApplication];
+            id frontApp = [sbApp respondsToSelector:@selector(_accessibilityFrontMostApplication)]
+                ? [sbApp _accessibilityFrontMostApplication] : nil;
+            NSString *frontBid = (frontApp && [frontApp respondsToSelector:@selector(bundleIdentifier)])
+                ? [frontApp bundleIdentifier] : nil;
+            if (!frontBid.length || [frontBid isEqualToString:@"com.apple.springboard"]) return;
+            if (![identCopy containsString:frontBid]) return;
+
+            HFLog(@"[EarlyRotate] frontApp=%@ cOri=%ld sOri=%ld -> sync floating windows early",
+                  frontBid, (long)cOri, (long)sOri);
             NSUInteger gen = ++g_hfEarlyOrientationGen;
             HFApplyOrientationToWindows(cOri, 0.30, NO);
 
