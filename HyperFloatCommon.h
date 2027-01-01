@@ -231,13 +231,6 @@ extern NSMutableDictionary<NSString *, id> *g_wakeAssertions;
 extern NSMutableDictionary<NSString *, NSNumber *> *g_floatingShowTimestamps;
 extern UIInterfaceOrientation g_hfActiveOrientation;
 
-// iOS 16+ 才由 Scene 生命周期托管窗口界面方向；iOS 15 仍走 UIKit 传统窗口旋转流程，
-// 不能套用 1.0.9 为 Scene 窗口设计的 interfaceOrientation 增量旋转参数。
-static inline BOOL HFUsesIncrementalWindowRotation(void) {
-    // 不使用 @available：本插件需兼容没有 ___isPlatformVersionAtLeast 符号的旧工具链/旧 ABI。
-    return [NSProcessInfo processInfo].operatingSystemVersion.majorVersion >= 16;
-}
-
 static inline BOOL HFIsBundleIDHosted(NSString *bundleID) {
     if (!g_forceForegroundEnabled || !bundleID.length || !g_hostedBundleIDs.count) return NO;
     return [g_hostedBundleIDs containsObject:bundleID];

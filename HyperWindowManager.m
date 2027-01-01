@@ -156,7 +156,7 @@
     }
 
     HyperFloatingWindow *window = [self _createNewWindow];
-    if (HFUsesIncrementalWindowRotation() && g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
+    if (g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
         [window applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
     }
     [window ensureBoundToMainScene];
@@ -166,9 +166,6 @@
     g_floatingShowTimestamps[bid] = @(CACurrentMediaTime());
 
     HyperFloatingViewController *vc = window.hyperVC;
-    if (!HFUsesIncrementalWindowRotation() && g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
-        [window applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
-    }
     [vc hostApplication:app];
 
     // 直接以大窗形态打开，并采用与小窗一致的弹性放大动画（自适应横竖屏与横屏 App）
@@ -214,7 +211,7 @@
 
     HyperFloatingWindow *existing = [self windowForBundleID:bid];
     HyperFloatingWindow *window = existing ?: [self _createNewWindow];
-    if (HFUsesIncrementalWindowRotation() && g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
+    if (g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
         [window applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
     }
     [window ensureBoundToMainScene];
@@ -224,9 +221,6 @@
     g_floatingShowTimestamps[bid] = @(CACurrentMediaTime());
 
     HyperFloatingViewController *vc = window.hyperVC;
-    if (!HFUsesIncrementalWindowRotation() && g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
-        [window applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
-    }
     if (!existing) {
         [vc hostApplication:app];
     }

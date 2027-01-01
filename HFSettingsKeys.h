@@ -3,7 +3,11 @@
 #import <CoreGraphics/CoreGraphics.h>
 
 // ── 版本与通知 ──
-#define HF_VERSION_STRING               @"1.0.10"
+// 默认版本号仅作兜底；构建时由根目录 VERSION.txt 文件通过 -DHF_VERSION_RAW 自动注入
+#ifndef HF_VERSION_RAW
+#define HF_VERSION_RAW "1.0.10"
+#endif
+#define HF_VERSION_STRING               @HF_VERSION_RAW
 #define HF_PREFS_DOMAIN                 @"com.lf.hyperfloat"
 #define HF_PREFS_CHANGED_NOTIFICATION   @"com.lf.hyperfloat/prefsChanged"
 #define HF_OPEN_TEST_WIN_NOTIFICATION   @"com.lf.hyperfloat/openTestWindow"

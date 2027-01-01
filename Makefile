@@ -3,6 +3,11 @@ PREFERENCES_FRAMEWORK_DIR ?= $(THEOS)/frameworks
 export THEOS
 export PREFERENCES_FRAMEWORK_DIR
 
+APP_VERSION := $(strip $(shell cat VERSION.txt))
+export APP_VERSION
+THEOS_PACKAGE_BASE_VERSION = $(APP_VERSION)
+PACKAGE_VERSION = $(APP_VERSION)
+
 TARGET := iphone:clang:16.5:14.0
 ARCHS := arm64 arm64e
 INSTALL_TARGET_PROCESSES = SpringBoard
@@ -23,7 +28,7 @@ HyperFloat_FILES = \
 	HyperWindowManager.m \
 	HyperFloatSpringBoardFeatures.m \
 	HyperFloatNotificationFeatures.m
-HyperFloat_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-undeclared-selector
+HyperFloat_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-undeclared-selector -DHF_VERSION_RAW=\"$(APP_VERSION)\"
 ifeq ($(THEOS_PACKAGE_SCHEME),roothide)
 HyperFloat_LDFLAGS = -lroothide
 endif

@@ -7,7 +7,7 @@
 <p><sub>在 iPhone 上实现 HyperOS 同款小窗</sub></p>
 
 <p>
-  <img src="https://img.shields.io/badge/Version-1.0.8-2563EB?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/github/v/release/LF-Repo/HyperFloat?label=Version&color=2563EB&style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/License-GPL--3.0--or--later-16A34A?style=flat-square" alt="License" />
   <img src="https://img.shields.io/badge/iOS-15.0%2B-4B5563?style=flat-square" alt="iOS 15.0+" />
   <img src="https://img.shields.io/badge/RootHide-arm64e-059669?style=flat-square" alt="RootHide" />

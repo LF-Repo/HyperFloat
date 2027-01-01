@@ -1,36 +1,12 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <notify.h>
-#import <dlfcn.h>
-#import <fcntl.h>
-#import <unistd.h>
-#import <substrate.h>
 #import "HyperFloatCommon.h"
 #import "HyperFloatingWindow.h"
 #import "HyperFloatingViewController.h"
 #import "HyperWindowManager.h"
 #import "POCameraGrantState.h"
 #import "HyperFloatNotificationFeatures.h"
-
-static void (*orig_bs_set_crash_log_message)(const char *msg) = NULL;
-static char g_hfCrashLogPath[512] = {0};
-
-static void hf_bs_set_crash_log_message(const char *msg) {
-    if (g_debugLogEnabled && g_hfCrashLogPath[0] != '\0') {
-        int fd = open(g_hfCrashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
-        if (fd >= 0) {
-            const char *prefix = "\n[FATAL _bs_set_crash_log_message] ";
-            write(fd, prefix, strlen(prefix));
-            if (msg) write(fd, msg, strlen(msg));
-            write(fd, "\n", 1);
-            fsync(fd);
-            close(fd);
-        }
-    }
-    if (orig_bs_set_crash_log_message) {
-        orig_bs_set_crash_log_message(msg);
-    }
-}
 
 #ifdef __cplusplus
 extern "C" {
@@ -746,9 +722,6 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
     NSString *ident = [self identifier];
     BOOL hosted = HFIsSceneIdentifierHosted(ident);
     if (!hosted) {
-        if (g_debugLogEnabled) {
-            HFLog(@"[FBScene.didUpdateClientSettings] main=%d ident=%@", [NSThread isMainThread], ident);
-        }
         if (!clientSettings || !ident.length) return;
         UIInterfaceOrientation cOri = UIInterfaceOrientationUnknown;
         UIInterfaceOrientation sOri = UIInterfaceOrientationUnknown;
@@ -772,7 +745,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
             if (cOri == g_hfActiveOrientation) return;
             // 系统刚完成横竖屏切换后的 0.8s 内，前台 App 的 clientSettings.interfaceOrientation 可能短暂滞留在旧方向，
             // 必须忽略，避免误将小窗掰回旧方向后又等待 1.0s 兜底纠偏。
-            if (HFUsesIncrementalWindowRotation() && CACurrentMediaTime() - g_hfLastSystemOriUpdateTs < 0.8) return;
+            if (CACurrentMediaTime() - g_hfLastSystemOriUpdateTs < 0.8) return;
 
             UIApplication *sbApp = [UIApplication sharedApplication];
             id frontApp = [sbApp respondsToSelector:@selector(_accessibilityFrontMostApplication)]
@@ -1284,11 +1257,6 @@ static const void *kHFContextMenuPatchedKey = &kHFContextMenuPatchedKey;
         }
 
         HFLog(@"Loaded in SpringBoard (iOS %@)", [UIDevice currentDevice].systemVersion);
-        strlcpy(g_hfCrashLogPath, HFLogFilePath().fileSystemRepresentation, sizeof(g_hfCrashLogPath));
-        void *bsSym = dlsym(RTLD_DEFAULT, "_bs_set_crash_log_message");
-        if (bsSym) {
-            MSHookFunction(bsSym, (void *)hf_bs_set_crash_log_message, (void **)&orig_bs_set_crash_log_message);
-        }
         %init(SpringBoardHooks);
         %init(HyperIconHooks);
         %init(HyperNotificationHooks);
