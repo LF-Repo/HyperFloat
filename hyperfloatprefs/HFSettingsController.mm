@@ -1076,8 +1076,8 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
     NSInteger dtMs = [p[HF_KEY_DOUBLE_TAP_MINI_INTERVAL_MS] integerValue];
     if (dtMs < 50 || dtMs > 500) dtMs = 200;
     NSMutableDictionary *rowDoubleTapMiniInterval = [HFRow(@"doubleTapMiniInterval", @"双击判定时间",
-        [NSString stringWithFormat:@"%.2f s", dtMs / 1000.0],
-        @"timer", 50, NO, YES) mutableCopy];
+        nil,
+        @"timer", 44, NO, YES) mutableCopy];
     rowDoubleTapMiniInterval[@"value"] = [NSString stringWithFormat:@"%.2f s", dtMs / 1000.0];
 
     NSMutableDictionary *rowGesture = [HFRow(@"gesture", @"底部上滑唤起手势",

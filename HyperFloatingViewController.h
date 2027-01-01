@@ -44,6 +44,7 @@
 @property (nonatomic, strong) UIView *bottomRightCornerOverlay;
 @property (nonatomic, strong) UIView *leftDragEdge;
 @property (nonatomic, strong) UIView *rightDragEdge;
+@property (nonatomic, readonly) UIControl *miniDoubleTapOverlay;
 
 // 顶部小胶囊菜单（支持默认/较小窗口两档自定义按钮与顺序）
 @property (nonatomic, strong) UIView *pillDismissOverlay;

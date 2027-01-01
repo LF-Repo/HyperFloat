@@ -102,6 +102,16 @@ static CGFloat HFRotationAngleForOrientation(UIInterfaceOrientation orientation)
 
     UIView *hitView = [super hitTest:point withEvent:event];
 
+    // 双击迷你小窗判定时间内，热区固定在初始迷你小窗位置与大小，优先接管点击
+    UIControl *miniDoubleTapOverlay = vc.miniDoubleTapOverlay;
+    if (miniDoubleTapOverlay && !miniDoubleTapOverlay.hidden) {
+        CGPoint ptInOverlay = [miniDoubleTapOverlay convertPoint:point fromView:self];
+        if ([miniDoubleTapOverlay pointInside:ptInOverlay withEvent:event]) {
+            [self _bringToFrontIfNeeded];
+            return miniDoubleTapOverlay;
+        }
+    }
+
     if (vc.currentState == HyperFloatingStateExpanded) {
         // 底部三控（左下角、右下角、底部横条）层级高于顶部小药丸：
         // 即使小药丸处于展开态，触碰它们也会立刻收起药丸并直接接管本次拖动，无需抬手重按

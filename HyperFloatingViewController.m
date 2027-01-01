@@ -948,7 +948,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             _miniDoubleTapOverlay.backgroundColor = g_showTouchZoneOverlay
                 ? [UIColor colorWithRed:1.0 green:0.15 blue:0.15 alpha:0.32]
                 : (useOpaqueHit ? [UIColor clearColor] : [UIColor colorWithWhite:0.0 alpha:0.01]);
+            _miniDoubleTapOverlay.layer.borderWidth = g_showTouchZoneOverlay ? 1.5 : 0.0;
+            _miniDoubleTapOverlay.layer.borderColor = g_showTouchZoneOverlay
+                ? [UIColor colorWithRed:1.0 green:0.0 blue:0.0 alpha:0.9].CGColor
+                : nil;
             HFSetLayerHitTestsAsOpaque(_miniDoubleTapOverlay.layer, useOpaqueHit);
+            [self.view bringSubviewToFront:_miniDoubleTapOverlay];
         }
         return;
     }
@@ -1009,7 +1014,6 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [_windowWrapperView bringSubviewToFront:_bottomRightCornerOverlay];
     if (_miniDoubleTapOverlay && !_miniDoubleTapOverlay.hidden) {
         BOOL useOpaqueHit = HFUseOpaqueHitTouchZones();
-        _miniDoubleTapOverlay.frame = CGRectMake(0.0, 0.0, sz.width, sz.height);
         _miniDoubleTapOverlay.backgroundColor = g_showTouchZoneOverlay
             ? [UIColor colorWithRed:1.0 green:0.15 blue:0.15 alpha:0.32]
             : (useOpaqueHit ? [UIColor clearColor] : [UIColor colorWithWhite:0.0 alpha:0.01]);
@@ -1018,7 +1022,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             ? [UIColor colorWithRed:1.0 green:0.0 blue:0.0 alpha:0.9].CGColor
             : nil;
         HFSetLayerHitTestsAsOpaque(_miniDoubleTapOverlay.layer, useOpaqueHit);
-        [_windowWrapperView bringSubviewToFront:_miniDoubleTapOverlay];
+        [self.view bringSubviewToFront:_miniDoubleTapOverlay];
     }
 }
 
@@ -3193,23 +3197,25 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
-- (void)_armMiniDoubleTapOverlay {
+- (void)_armMiniDoubleTapOverlayWithFrame:(CGRect)fixedFrame {
     [self _cancelMiniDoubleTapOverlay];
-    if (!g_doubleTapMiniFullscreen || !self.windowWrapperView) return;
+    if (!g_doubleTapMiniFullscreen || !self.view || CGRectIsEmpty(fixedFrame)) return;
 
     BOOL useOpaqueHit = HFUseOpaqueHitTouchZones();
     if (!_miniDoubleTapOverlay) {
-        _miniDoubleTapOverlay = [[UIControl alloc] initWithFrame:self.windowWrapperView.bounds];
-        _miniDoubleTapOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _miniDoubleTapOverlay = [[UIControl alloc] initWithFrame:fixedFrame];
+        _miniDoubleTapOverlay.autoresizingMask = UIViewAutoresizingNone;
         _miniDoubleTapOverlay.backgroundColor = useOpaqueHit
             ? [UIColor clearColor]
             : [UIColor colorWithWhite:0.0 alpha:0.01];
         _miniDoubleTapOverlay.exclusiveTouch = YES;
         [_miniDoubleTapOverlay addTarget:self action:@selector(_handleMiniDoubleTapOverlayTapped:) forControlEvents:UIControlEventTouchDown];
-        [self.windowWrapperView addSubview:_miniDoubleTapOverlay];
+        [self.view addSubview:_miniDoubleTapOverlay];
+    } else if (_miniDoubleTapOverlay.superview != self.view) {
+        [self.view addSubview:_miniDoubleTapOverlay];
     }
 
-    _miniDoubleTapOverlay.frame = self.windowWrapperView.bounds;
+    _miniDoubleTapOverlay.frame = fixedFrame;
     _miniDoubleTapOverlay.backgroundColor = g_showTouchZoneOverlay
         ? [UIColor colorWithRed:1.0 green:0.15 blue:0.15 alpha:0.32]
         : (useOpaqueHit ? [UIColor clearColor] : [UIColor colorWithWhite:0.0 alpha:0.01]);
@@ -3220,7 +3226,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _miniDoubleTapOverlay.userInteractionEnabled = YES;
     _miniDoubleTapOverlay.hidden = NO;
     HFSetLayerHitTestsAsOpaque(_miniDoubleTapOverlay.layer, useOpaqueHit);
-    [self.windowWrapperView bringSubviewToFront:_miniDoubleTapOverlay];
+    [self.view bringSubviewToFront:_miniDoubleTapOverlay];
 
     __weak typeof(self) weakSelf = self;
     dispatch_block_t expireBlock = dispatch_block_create(0, ^{
@@ -3290,10 +3296,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             self.expandedFrame = exp;
         }
         // 按迷你小窗当前的全屏相对比例位置直接展开回大窗（不缓存旧坐标）
-        self.expandedFrame = [self _computeExpandedFrameFromMiniRect:self.windowWrapperView.frame];
+        CGRect initialMiniFrame = self.windowWrapperView.frame;
+        self.expandedFrame = [self _computeExpandedFrameFromMiniRect:initialMiniFrame];
         [self switchToState:HyperFloatingStateExpanded animated:YES];
         if (g_doubleTapMiniFullscreen) {
-            [self _armMiniDoubleTapOverlay];
+            [self _armMiniDoubleTapOverlayWithFrame:initialMiniFrame];
         }
         return;
     }
