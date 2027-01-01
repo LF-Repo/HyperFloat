@@ -5,12 +5,36 @@
 #import <objc/message.h>
 #import <signal.h>
 
+static inline BOOL HFLayerSupportsHitTestsAsOpaque(void) {
+    static BOOL supported = NO;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        supported = [[CALayer class] instancesRespondToSelector:NSSelectorFromString(@"setHitTestsAsOpaque:")];
+    });
+    return supported;
+}
+
+static inline BOOL HFUseOpaqueHitTouchZones(void) {
+    return (g_touchZoneMode == HFTouchZoneModeOpaqueHit) && HFLayerSupportsHitTestsAsOpaque();
+}
+
+static inline void HFSetLayerHitTestsAsOpaque(CALayer *layer, BOOL opaqueHit) {
+    if (!layer || !HFLayerSupportsHitTestsAsOpaque()) return;
+    static SEL sel = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sel = NSSelectorFromString(@"setHitTestsAsOpaque:");
+    });
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(layer, sel, opaqueHit);
+}
+
 // ============================================================================
 // 精确弧形带底角触控视图（用加粗圆弧 CGPath 同时驱动 pointInside 命中与半透明红框渲染，彻底告别正方形热区）
 // ============================================================================
 @interface HFCornerArcTouchView : UIView {
     CGPathRef _strokedHitPath;
     CAShapeLayer *_shapeLayer;
+    NSMutableArray<CALayer *> *_opaqueHitSegments;
 }
 - (void)configureForIsLeft:(BOOL)isLeft
               windowSize:(CGSize)windowSize
@@ -18,9 +42,13 @@
           innerThickness:(CGFloat)innerThickness
           outerThickness:(CGFloat)outerThickness
             showDebugRed:(BOOL)showDebugRed;
+- (void)deactivateOpaqueHitSegments;
 @end
 
 @implementation HFCornerArcTouchView
+
+static const NSInteger kHFCornerArcChordSegments = 6;
+static const NSInteger kHFCornerArcTotalSegments = 8; // 6 段切线矩形 + 2 端内接圆帽
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -28,14 +56,28 @@
         self.backgroundColor = [UIColor clearColor];
         self.userInteractionEnabled = YES;
         self.hidden = YES;
+        // 严禁对正方形容器层本身开启 hitTestsAsOpaque，避免吞掉底角内侧 App 点击
+        HFSetLayerHitTestsAsOpaque(self.layer, NO);
+
         _shapeLayer = [CAShapeLayer layer];
-        // 必须初始即设为 0.01 透明色（不能是默认纯黑，也不能是 clearColor/hidden=YES）：
-        // 既避免首次展开时隐式动画闪出黑块，又保证 BackBoardd 在多小窗叠加且白弧隐藏后仍能稳定命中顶层 UIWindow
-        _shapeLayer.fillColor = [UIColor colorWithWhite:0.0 alpha:0.01].CGColor;
+        HFSetLayerHitTestsAsOpaque(_shapeLayer, NO);
+        _shapeLayer.fillColor = HFUseOpaqueHitTouchZones()
+            ? [UIColor clearColor].CGColor
+            : [UIColor colorWithWhite:0.0 alpha:0.01].CGColor;
         _shapeLayer.strokeColor = [UIColor clearColor].CGColor;
         _shapeLayer.lineWidth = 0.0;
-        _shapeLayer.hidden = NO;
+        _shapeLayer.hidden = HFUseOpaqueHitTouchZones();
         [self.layer addSublayer:_shapeLayer];
+
+        _opaqueHitSegments = [NSMutableArray arrayWithCapacity:kHFCornerArcTotalSegments];
+        for (NSInteger i = 0; i < kHFCornerArcTotalSegments; i++) {
+            CALayer *seg = [CALayer layer];
+            seg.backgroundColor = [UIColor clearColor].CGColor;
+            seg.hidden = YES;
+            HFSetLayerHitTestsAsOpaque(seg, NO);
+            [self.layer addSublayer:seg];
+            [_opaqueHitSegments addObject:seg];
+        }
     }
     return self;
 }
@@ -45,6 +87,16 @@
         CGPathRelease(_strokedHitPath);
         _strokedHitPath = NULL;
     }
+}
+
+- (void)deactivateOpaqueHitSegments {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (CALayer *seg in _opaqueHitSegments) {
+        seg.hidden = YES;
+        HFSetLayerHitTestsAsOpaque(seg, NO);
+    }
+    [CATransaction commit];
 }
 
 - (void)configureForIsLeft:(BOOL)isLeft
@@ -70,6 +122,7 @@
                             halfExtent * 2.0);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    HFSetLayerHitTestsAsOpaque(self.layer, NO);
     _shapeLayer.frame = self.bounds;
 
     CGPoint localCenter = CGPointMake(halfExtent, halfExtent);
@@ -88,15 +141,74 @@
     _strokedHitPath = stroked;
 
     _shapeLayer.path = _strokedHitPath;
-    _shapeLayer.hidden = NO;
-    if (showDebugRed) {
-        _shapeLayer.fillColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.34].CGColor;
-        _shapeLayer.strokeColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.88].CGColor;
-        _shapeLayer.lineWidth = 1.2;
+    BOOL useOpaqueHit = HFUseOpaqueHitTouchZones();
+    BOOL active = !self.hidden;
+
+    if (useOpaqueHit) {
+        if (showDebugRed) {
+            _shapeLayer.hidden = NO;
+            _shapeLayer.fillColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.34].CGColor;
+            _shapeLayer.strokeColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.88].CGColor;
+            _shapeLayer.lineWidth = 1.2;
+        } else {
+            _shapeLayer.hidden = YES;
+            _shapeLayer.fillColor = [UIColor clearColor].CGColor;
+            _shapeLayer.strokeColor = [UIColor clearColor].CGColor;
+            _shapeLayer.lineWidth = 0.0;
+        }
+
+        // 用 6 段切线胶囊 + 2 端内接圆帽贴合弧形带，所有子图层均严格落在 _strokedHitPath 内，
+        // 既实现 0 像素完全不可见，又保证 BackBoardd 按弧形精确路由且不吞 App 内侧点击
+        CGFloat step = (endAngle - startAngle) / (CGFloat)kHFCornerArcChordSegments;
+        CGFloat chordLen = 2.0 * rMid * sin(step * 0.5);
+        CGFloat segH = MAX(4.0, bandWidth - 1.0);
+        CGFloat segW = chordLen + 2.0;
+
+        for (NSInteger i = 0; i < kHFCornerArcChordSegments; i++) {
+            CALayer *seg = _opaqueHitSegments[i];
+            CGFloat midAngle = startAngle + (i + 0.5) * step;
+            seg.transform = CATransform3DIdentity;
+            seg.bounds = CGRectMake(0.0, 0.0, segW, segH);
+            seg.position = CGPointMake(localCenter.x + rMid * cos(midAngle),
+                                       localCenter.y + rMid * sin(midAngle));
+            seg.cornerRadius = MIN(segW, segH) * 0.5;
+            seg.masksToBounds = YES;
+            seg.backgroundColor = [UIColor clearColor].CGColor;
+            seg.transform = CATransform3DMakeRotation(midAngle + M_PI_2, 0.0, 0.0, 1.0);
+            seg.hidden = !active;
+            HFSetLayerHitTestsAsOpaque(seg, active);
+        }
+
+        CGFloat capSize = MAX(4.0, bandWidth * 0.70);
+        CGFloat capAngles[2] = { startAngle, endAngle };
+        for (NSInteger c = 0; c < 2; c++) {
+            CALayer *cap = _opaqueHitSegments[kHFCornerArcChordSegments + c];
+            CGFloat ang = capAngles[c];
+            cap.transform = CATransform3DIdentity;
+            cap.bounds = CGRectMake(0.0, 0.0, capSize, capSize);
+            cap.position = CGPointMake(localCenter.x + rMid * cos(ang),
+                                       localCenter.y + rMid * sin(ang));
+            cap.cornerRadius = capSize * 0.5;
+            cap.masksToBounds = YES;
+            cap.backgroundColor = [UIColor clearColor].CGColor;
+            cap.hidden = !active;
+            HFSetLayerHitTestsAsOpaque(cap, active);
+        }
     } else {
-        _shapeLayer.fillColor = [UIColor colorWithWhite:0.0 alpha:0.01].CGColor;
-        _shapeLayer.strokeColor = [UIColor clearColor].CGColor;
-        _shapeLayer.lineWidth = 0.0;
+        for (CALayer *seg in _opaqueHitSegments) {
+            seg.hidden = YES;
+            HFSetLayerHitTestsAsOpaque(seg, NO);
+        }
+        _shapeLayer.hidden = NO;
+        if (showDebugRed) {
+            _shapeLayer.fillColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.34].CGColor;
+            _shapeLayer.strokeColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.88].CGColor;
+            _shapeLayer.lineWidth = 1.2;
+        } else {
+            _shapeLayer.fillColor = [UIColor colorWithWhite:0.0 alpha:0.01].CGColor;
+            _shapeLayer.strokeColor = [UIColor clearColor].CGColor;
+            _shapeLayer.lineWidth = 0.0;
+        }
     }
     [CATransaction commit];
 }
@@ -766,31 +878,51 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
+- (void)_applyOpaqueHitStyleToBlockerView:(UIView *)v {
+    if (!v) return;
+    BOOL useOpaqueHit = HFUseOpaqueHitTouchZones();
+    v.backgroundColor = useOpaqueHit
+        ? [UIColor clearColor]
+        : [UIColor colorWithWhite:0.0 alpha:0.01];
+    HFSetLayerHitTestsAsOpaque(v.layer, useOpaqueHit && !v.hidden);
+}
+
 - (UIView *)_makeRealTouchZoneView {
     UIView *v = [[UIView alloc] initWithFrame:CGRectZero];
     v.userInteractionEnabled = YES;
-    v.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];
+    v.backgroundColor = HFUseOpaqueHitTouchZones()
+        ? [UIColor clearColor]
+        : [UIColor colorWithWhite:0.0 alpha:0.01];
     v.layer.cornerRadius = 6.0;
     v.hidden = YES;
+    HFSetLayerHitTestsAsOpaque(v.layer, NO);
     return v;
 }
 
 - (void)_styleTouchZoneView:(UIView *)v {
+    if (!v) return;
+    BOOL useOpaqueHit = HFUseOpaqueHitTouchZones();
     if (g_showTouchZoneOverlay) {
         v.backgroundColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.34];
         v.layer.borderWidth = 1.2;
         v.layer.borderColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.88].CGColor;
     } else {
-        v.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];
+        v.backgroundColor = useOpaqueHit
+            ? [UIColor clearColor]
+            : [UIColor colorWithWhite:0.0 alpha:0.01];
         v.layer.borderWidth = 0.0;
         v.layer.borderColor = nil;
     }
+    HFSetLayerHitTestsAsOpaque(v.layer, useOpaqueHit && !v.hidden);
 }
 
 /**
  * 统一更新 4 个真实触控热区视图（它们本身既是实际接管手势的 View，开启红框时也直接染红，100% 物理一致）
  */
 - (void)_updateTouchZonesForSize:(CGSize)sz expanded:(BOOL)expanded {
+    [self _applyOpaqueHitStyleToBlockerView:_touchBlockerView];
+    [self _applyOpaqueHitStyleToBlockerView:_pillDismissOverlay];
+
     BOOL expandedActive = (expanded && sz.width > 10.0 && sz.height > 10.0);
     // 顶部横条仅在药丸未展开时激活；底部三控（底条与左右底角）即使药丸展开也常驻最上层，保证随时一拖即响应
     _topTouchOverlay.hidden = (!expandedActive || _isPillVisible);
@@ -801,8 +933,25 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _bottomRightCornerOverlay.hidden = !expandedActive;
     _leftDragEdge.frame = CGRectZero;
     _rightDragEdge.frame = CGRectZero;
+    HFSetLayerHitTestsAsOpaque(_leftDragEdge.layer, NO);
+    HFSetLayerHitTestsAsOpaque(_rightDragEdge.layer, NO);
 
-    if (!expandedActive) return;
+    if (!expandedActive) {
+        HFSetLayerHitTestsAsOpaque(_topTouchOverlay.layer, NO);
+        HFSetLayerHitTestsAsOpaque(_topLeftDragOverlay.layer, NO);
+        HFSetLayerHitTestsAsOpaque(_topRightDragOverlay.layer, NO);
+        HFSetLayerHitTestsAsOpaque(_bottomTouchOverlay.layer, NO);
+        [(HFCornerArcTouchView *)_bottomLeftCornerOverlay deactivateOpaqueHitSegments];
+        [(HFCornerArcTouchView *)_bottomRightCornerOverlay deactivateOpaqueHitSegments];
+        if (_miniDoubleTapOverlay && !_miniDoubleTapOverlay.hidden) {
+            BOOL useOpaqueHit = HFUseOpaqueHitTouchZones();
+            _miniDoubleTapOverlay.backgroundColor = g_showTouchZoneOverlay
+                ? [UIColor colorWithRed:1.0 green:0.15 blue:0.15 alpha:0.32]
+                : (useOpaqueHit ? [UIColor clearColor] : [UIColor colorWithWhite:0.0 alpha:0.01]);
+            HFSetLayerHitTestsAsOpaque(_miniDoubleTapOverlay.layer, useOpaqueHit);
+        }
+        return;
+    }
 
     [_windowWrapperView bringSubviewToFront:_topLeftDragOverlay];
     [_windowWrapperView bringSubviewToFront:_topRightDragOverlay];
@@ -859,14 +1008,16 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [_windowWrapperView bringSubviewToFront:_bottomLeftCornerOverlay];
     [_windowWrapperView bringSubviewToFront:_bottomRightCornerOverlay];
     if (_miniDoubleTapOverlay && !_miniDoubleTapOverlay.hidden) {
+        BOOL useOpaqueHit = HFUseOpaqueHitTouchZones();
         _miniDoubleTapOverlay.frame = CGRectMake(0.0, 0.0, sz.width, sz.height);
         _miniDoubleTapOverlay.backgroundColor = g_showTouchZoneOverlay
             ? [UIColor colorWithRed:1.0 green:0.15 blue:0.15 alpha:0.32]
-            : [UIColor colorWithWhite:0.0 alpha:0.01];
+            : (useOpaqueHit ? [UIColor clearColor] : [UIColor colorWithWhite:0.0 alpha:0.01]);
         _miniDoubleTapOverlay.layer.borderWidth = g_showTouchZoneOverlay ? 1.5 : 0.0;
         _miniDoubleTapOverlay.layer.borderColor = g_showTouchZoneOverlay
             ? [UIColor colorWithRed:1.0 green:0.0 blue:0.0 alpha:0.9].CGColor
             : nil;
+        HFSetLayerHitTestsAsOpaque(_miniDoubleTapOverlay.layer, useOpaqueHit);
         [_windowWrapperView bringSubviewToFront:_miniDoubleTapOverlay];
     }
 }
@@ -938,11 +1089,13 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _contentView.clipsToBounds = YES;
     [_containerBlurView.contentView addSubview:_contentView];
 
-    // 极低透明度的点击拦截层（用于小窗/贴边态拦截触摸，防止误触 App 内部）
-    UIColor *touchHitColor = [UIColor colorWithWhite:0.0 alpha:0.01];
+    // 点击拦截层（用于小窗/贴边态拦截触摸，防止误触 App 内部）
+    UIColor *touchHitColor = HFUseOpaqueHitTouchZones()
+        ? [UIColor clearColor]
+        : [UIColor colorWithWhite:0.0 alpha:0.01];
     _touchBlockerView = [[UIView alloc] initWithFrame:_containerBlurView.bounds];
     _touchBlockerView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _touchBlockerView.backgroundColor = touchHitColor;
+    [self _applyOpaqueHitStyleToBlockerView:_touchBlockerView];
     [_containerBlurView.contentView addSubview:_touchBlockerView];
 
     // 大窗真实触控热区视图（小药丸居中 + 顶部拖动条左右两段无重叠 + 底部横条 + 左右底角弧形带，与红框完全合一）
@@ -1063,8 +1216,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     // 胶囊展开时的全小窗点击收回遮罩（展开时拦截小窗内任意位置点击，直接收回胶囊而不误触 App）
     _pillDismissOverlay = [[UIView alloc] initWithFrame:_containerBlurView.bounds];
     _pillDismissOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _pillDismissOverlay.backgroundColor = touchHitColor;
     _pillDismissOverlay.hidden = YES;
+    [self _applyOpaqueHitStyleToBlockerView:_pillDismissOverlay];
     [_containerBlurView.contentView addSubview:_pillDismissOverlay];
 
     // 顶部悬浮小胶囊操作栏（采用毛玻璃 + 细描边 + 阴影，确保纯白/纯黑背景下都清晰可辨）
@@ -1076,6 +1229,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _pillContainer.layer.shadowRadius = 10.0;
     _pillContainer.layer.shadowOffset = CGSizeMake(0.0, 4.0);
     _pillDismissOverlay.hidden = YES;
+    [self _applyOpaqueHitStyleToBlockerView:_pillDismissOverlay];
     _pillContainer.hidden = YES;
     _pillContainer.alpha = 0.0;
     [_containerBlurView.contentView addSubview:_pillContainer];
@@ -2139,6 +2293,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     BOOL isExpanded = (state == HyperFloatingStateExpanded);
     self.contentView.userInteractionEnabled = isExpanded;
     self.touchBlockerView.hidden = isExpanded;
+    [self _applyOpaqueHitStyleToBlockerView:self.touchBlockerView];
 
     CGFloat screenW = [self hyperPhysicalScreenBounds].size.width;
     CGRect targetFrame = self.windowWrapperView.frame;
@@ -2447,6 +2602,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self _updateAdaptiveChromeAppearance];
 
     _pillDismissOverlay.hidden = NO;
+    [self _applyOpaqueHitStyleToBlockerView:_pillDismissOverlay];
     [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:(_currentState == HyperFloatingStateExpanded)];
     _pillContainer.hidden = NO;
     _pillContainer.alpha = 0.0;
@@ -2480,6 +2636,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [_headerHandleBar.layer removeAllAnimations];
 
     _pillDismissOverlay.hidden = YES;
+    [self _applyOpaqueHitStyleToBlockerView:_pillDismissOverlay];
     _pillContainer.hidden = YES;
     _pillContainer.alpha = 0.0;
     _pillContainer.transform = CGAffineTransformIdentity;
@@ -2497,6 +2654,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [_headerHandleBar.layer removeAllAnimations];
 
     _pillDismissOverlay.hidden = YES;
+    [self _applyOpaqueHitStyleToBlockerView:_pillDismissOverlay];
     [self _updateTouchZonesForSize:self.windowWrapperView.bounds.size expanded:(_currentState == HyperFloatingStateExpanded)];
     CGRect handleFrame = _headerHandleBar.frame;
     [UIView animateWithDuration:0.38
@@ -2831,6 +2989,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     self.contentView.userInteractionEnabled = NO;
     self.touchBlockerView.hidden = NO;
+    [self _applyOpaqueHitStyleToBlockerView:self.touchBlockerView];
     self.shellOutlineView.alpha = 1.0;
 
     [UIView animateWithDuration:0.50
@@ -3030,6 +3189,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     if (_miniDoubleTapOverlay) {
         _miniDoubleTapOverlay.hidden = YES;
         _miniDoubleTapOverlay.userInteractionEnabled = NO;
+        HFSetLayerHitTestsAsOpaque(_miniDoubleTapOverlay.layer, NO);
     }
 }
 
@@ -3037,11 +3197,13 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self _cancelMiniDoubleTapOverlay];
     if (!g_doubleTapMiniFullscreen || !self.windowWrapperView) return;
 
+    BOOL useOpaqueHit = HFUseOpaqueHitTouchZones();
     if (!_miniDoubleTapOverlay) {
         _miniDoubleTapOverlay = [[UIControl alloc] initWithFrame:self.windowWrapperView.bounds];
         _miniDoubleTapOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        // 必须使用 alpha=0.01，确保 BackBoardd 稳定拦截触摸，不穿透到远程 FBScene 图层
-        _miniDoubleTapOverlay.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];
+        _miniDoubleTapOverlay.backgroundColor = useOpaqueHit
+            ? [UIColor clearColor]
+            : [UIColor colorWithWhite:0.0 alpha:0.01];
         _miniDoubleTapOverlay.exclusiveTouch = YES;
         [_miniDoubleTapOverlay addTarget:self action:@selector(_handleMiniDoubleTapOverlayTapped:) forControlEvents:UIControlEventTouchDown];
         [self.windowWrapperView addSubview:_miniDoubleTapOverlay];
@@ -3050,13 +3212,14 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _miniDoubleTapOverlay.frame = self.windowWrapperView.bounds;
     _miniDoubleTapOverlay.backgroundColor = g_showTouchZoneOverlay
         ? [UIColor colorWithRed:1.0 green:0.15 blue:0.15 alpha:0.32]
-        : [UIColor colorWithWhite:0.0 alpha:0.01];
+        : (useOpaqueHit ? [UIColor clearColor] : [UIColor colorWithWhite:0.0 alpha:0.01]);
     _miniDoubleTapOverlay.layer.borderWidth = g_showTouchZoneOverlay ? 1.5 : 0.0;
     _miniDoubleTapOverlay.layer.borderColor = g_showTouchZoneOverlay
         ? [UIColor colorWithRed:1.0 green:0.0 blue:0.0 alpha:0.9].CGColor
         : nil;
     _miniDoubleTapOverlay.userInteractionEnabled = YES;
     _miniDoubleTapOverlay.hidden = NO;
+    HFSetLayerHitTestsAsOpaque(_miniDoubleTapOverlay.layer, useOpaqueHit);
     [self.windowWrapperView bringSubviewToFront:_miniDoubleTapOverlay];
 
     __weak typeof(self) weakSelf = self;
@@ -3805,6 +3968,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     BOOL isExp = (nextState == HyperFloatingStateExpanded);
     self.contentView.userInteractionEnabled = isExp;
     self.touchBlockerView.hidden = isExp;
+    [self _applyOpaqueHitStyleToBlockerView:self.touchBlockerView];
 }
 
 @end

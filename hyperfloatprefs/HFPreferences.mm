@@ -46,6 +46,7 @@ NSDictionary *HFBundleDefaultPreferences(void) {
         HF_KEY_PILL_BUTTONS_NORMAL:  @[@"dock", @"mini", @"dismiss", @"close", @"fullscreen"],
         HF_KEY_PILL_BUTTONS_COMPACT: @[@"dock", @"mini", @"close"],
 
+        HF_KEY_TOUCH_ZONE_MODE:      @1,
         HF_KEY_SHOW_TOUCH_OVERLAY:   @NO,
         HF_KEY_TOP_BAR_INNER:        @24.0,
         HF_KEY_TOP_BAR_OUTER:        @14.0,

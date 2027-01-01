@@ -80,7 +80,7 @@
 - (void)_refreshWindowLevels {
     CGFloat baseLevel = UIWindowLevelStatusBar + 500.0;
     for (NSInteger i = 0; i < (NSInteger)_windows.count; i++) {
-        _windows[i].windowLevel = baseLevel + i * 0.01;
+        _windows[i].windowLevel = baseLevel + i * 1.0;
     }
 }
 

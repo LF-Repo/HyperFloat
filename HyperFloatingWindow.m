@@ -54,9 +54,49 @@ static CGFloat HFRotationAngleForOrientation(UIInterfaceOrientation orientation)
     }
 }
 
+- (BOOL)_isPointOccludedByHigherFloatingWindow:(CGPoint)point {
+    HyperWindowManager *mgr = [HyperWindowManager sharedManager];
+    NSArray<HyperFloatingWindow *> *windows = mgr.windows;
+    NSUInteger myIdx = [windows indexOfObjectIdenticalTo:self];
+    if (myIdx == NSNotFound || myIdx + 1 >= windows.count) return NO;
+
+    for (NSUInteger i = myIdx + 1; i < windows.count; i++) {
+        HyperFloatingWindow *upper = windows[i];
+        if (!upper || upper.isHidden || upper.alpha <= 0.01) continue;
+        HyperFloatingViewController *uvc = upper.hyperVC ?: (HyperFloatingViewController *)upper.rootViewController;
+        if (!uvc || uvc.currentState == HyperFloatingStateHidden) continue;
+
+        CGPoint ptInUpper = [upper convertPoint:point fromWindow:self];
+        if (CGRectContainsPoint(uvc.windowWrapperView.frame, ptInUpper)) {
+            return YES;
+        }
+        if (uvc.currentState == HyperFloatingStateExpanded) {
+            CGPoint ptInUpperWrapper = [uvc.windowWrapperView convertPoint:ptInUpper fromView:upper];
+            if (!uvc.bottomLeftCornerOverlay.hidden) {
+                CGPoint ptL = [uvc.bottomLeftCornerOverlay convertPoint:ptInUpper fromView:upper];
+                if ([uvc.bottomLeftCornerOverlay pointInside:ptL withEvent:nil]) return YES;
+            }
+            if (!uvc.bottomRightCornerOverlay.hidden) {
+                CGPoint ptR = [uvc.bottomRightCornerOverlay convertPoint:ptInUpper fromView:upper];
+                if ([uvc.bottomRightCornerOverlay pointInside:ptR withEvent:nil]) return YES;
+            }
+            if (!uvc.bottomTouchOverlay.hidden && CGRectContainsPoint(uvc.bottomTouchOverlay.frame, ptInUpperWrapper)) return YES;
+            if (!uvc.isPillVisible) {
+                if (!uvc.topTouchOverlay.hidden && CGRectContainsPoint(uvc.topTouchOverlay.frame, ptInUpperWrapper)) return YES;
+                if (!uvc.topLeftDragOverlay.hidden && CGRectContainsPoint(uvc.topLeftDragOverlay.frame, ptInUpperWrapper)) return YES;
+                if (!uvc.topRightDragOverlay.hidden && CGRectContainsPoint(uvc.topRightDragOverlay.frame, ptInUpperWrapper)) return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     HyperFloatingViewController *vc = self.hyperVC ?: (HyperFloatingViewController *)self.rootViewController;
     if (!vc || self.isHidden || self.alpha <= 0.01) {
+        return nil;
+    }
+    if ([self _isPointOccludedByHigherFloatingWindow:point]) {
         return nil;
     }
 

@@ -1031,6 +1031,12 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
     rowKbd[@"hfPrefKey"] = HF_KEY_KEYBOARD_IN_WINDOW;
 
     // ── 界面定制 ──
+    NSInteger tzMode = [p[HF_KEY_TOUCH_ZONE_MODE] integerValue];
+    if (tzMode < 0 || tzMode > 1) tzMode = 1;
+    NSMutableDictionary *rowTouchZoneMode = [HFRow(@"touchZoneMode", @"触控热区机制",
+        @"切换热区防透传方式，实时生效", @"hand.point.up.left", 52, NO, YES) mutableCopy];
+    rowTouchZoneMode[@"value"] = (tzMode == 1) ? @"新版 (完全透明)" : @"旧版 (微透明)";
+
     BOOL overlayOn = [p[HF_KEY_SHOW_TOUCH_OVERLAY] boolValue];
     NSMutableDictionary *rowTouchZones = [HFRow(@"touchZones", @"触控热区调节",
         @"调节顶部/底部/底角热区并支持 1:1 红框测试", @"slider.horizontal.3", 52, NO, YES) mutableCopy];
@@ -1091,7 +1097,7 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
     NSArray *windowSec     = @[rowSingle, rowMax, rowFreeResize, rowSide, rowDoubleTapMiniFullscreen, rowDoubleTapMiniInterval, rowDisableBottomQuickClose, rowTapTopSideMini, rowFlingTopCornerMini];
     NSArray *invokeSec     = @[rowNotifFloat, rowGesture, rowSwitcher, rowIconMenu];
     NSArray *appearanceSec = @[rowCR, rowMW, rowSwitcherIconScale, rowBlur, rowKbd];
-    NSArray *customizeSec  = @[rowTouchZones, rowPillEditor];
+    NSArray *customizeSec  = @[rowTouchZoneMode, rowTouchZones, rowPillEditor];
 
     // ── 兼容性 ──
     NSMutableDictionary *rowCam = [HFRow(@"cameraBg", @"相机后台兼容",
@@ -1256,6 +1262,11 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
             values:@[@50,@100,@150,@200,@250,@300,@350,@400,@450,@500]
             labels:@[@"0.05 s",@"0.10 s",@"0.15 s",@"0.20 s (默认)",@"0.25 s",@"0.30 s",@"0.35 s",@"0.40 s",@"0.45 s",@"0.50 s"]
             fallback:200];
+    } else if ([idf isEqual:@"touchZoneMode"]) {
+        [self pushValuePicker:HF_KEY_TOUCH_ZONE_MODE title:@"触控热区机制"
+            values:@[@1, @0]
+            labels:@[@"新版 · 完全透明拦截 (推荐，0 色差)", @"旧版 · 微透明遮罩 (alpha=0.01)"]
+            fallback:1];
     } else if ([idf isEqual:@"touchZones"]) {
         HFTouchZoneSettingsController *vc = [HFTouchZoneSettingsController new];
         [HFNavCtrl(self) pushViewController:vc animated:YES];

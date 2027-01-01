@@ -55,6 +55,7 @@ BOOL g_forceForegroundEnabled = YES;
 BOOL g_customSceneEnabled = YES;
 
 BOOL g_debugLogEnabled = NO;
+NSInteger g_touchZoneMode = HFTouchZoneModeOpaqueHit;
 BOOL g_showTouchZoneOverlay = NO;
 CGFloat g_topBarInnerHeight = 24.0;
 CGFloat g_topBarOuterHeight = 14.0;

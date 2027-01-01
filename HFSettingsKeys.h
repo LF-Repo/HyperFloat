@@ -41,6 +41,7 @@
 #define HF_KEY_PILL_BUTTONS_NORMAL      @"HFPillButtonsNormal"
 #define HF_KEY_PILL_BUTTONS_COMPACT     @"HFPillButtonsCompact"
 
+#define HF_KEY_TOUCH_ZONE_MODE          @"HFTouchZoneMode"
 #define HF_KEY_SHOW_TOUCH_OVERLAY       @"showTouchZoneOverlay"
 #define HF_KEY_TOP_BAR_INNER            @"topBarInnerHeight"
 #define HF_KEY_TOP_BAR_OUTER            @"topBarOuterHeight"

@@ -52,7 +52,13 @@ extern BOOL g_cameraBackgroundEnabled;
 extern BOOL g_forceForegroundEnabled;
 extern BOOL g_customSceneEnabled;
 
+typedef NS_ENUM(NSInteger, HFTouchZoneMode) {
+    HFTouchZoneModeLegacyAlpha = 0, // 旧版：微透明 alpha=0.01 防透传
+    HFTouchZoneModeOpaqueHit   = 1, // 新版：无色差 hitTestsAsOpaque 防透传
+};
+
 extern BOOL g_debugLogEnabled;
+extern NSInteger g_touchZoneMode;
 extern BOOL g_showTouchZoneOverlay;
 extern CGFloat g_topBarInnerHeight;
 extern CGFloat g_topBarOuterHeight;
@@ -149,6 +155,7 @@ static inline void HFReloadPreferences(void) {
     g_customSceneEnabled        = HFPrefBool(prefs,  HF_KEY_CUSTOM_SCENE,        YES);
 
     g_debugLogEnabled           = HFPrefBool(prefs,  HF_KEY_DEBUG_LOG_ENABLED,   NO);
+    g_touchZoneMode             = HFPrefInt(prefs,   HF_KEY_TOUCH_ZONE_MODE,     HFTouchZoneModeOpaqueHit, 0, 1);
     g_showTouchZoneOverlay      = HFPrefBool(prefs,  HF_KEY_SHOW_TOUCH_OVERLAY,  NO);
     g_topBarInnerHeight         = HFPrefFloat(prefs, HF_KEY_TOP_BAR_INNER,       24.0, 0.0,  48.0);
     g_topBarOuterHeight         = HFPrefFloat(prefs, HF_KEY_TOP_BAR_OUTER,       14.0, 0.0,  40.0);
