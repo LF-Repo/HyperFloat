@@ -556,9 +556,16 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     }
 }
 
-// 禁止 UIKit 对 HyperFloatingWindow 做底层自动旋转，避免与 HyperFloatingWindow 手动 transform 叠加导致横屏首帧双重旋转歪 90°
-- (BOOL)shouldAutorotate { return NO; }
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskPortrait; }
+// iOS 16+ 禁止 UIKit 对 HyperFloatingWindow 做底层自动旋转，避免与手动 transform 叠加导致横屏首帧双重旋转歪 90°；
+// iOS 15 沿用 1.0.8 的 UIKit 旋转流程，支持方向返回 All 避免与当前全屏横屏 App 的集合无交集而抛出方向异常。
+- (BOOL)shouldAutorotate {
+    if (HFUsesIncrementalWindowRotation()) return NO;
+    return YES;
+}
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    if (HFUsesIncrementalWindowRotation()) return UIInterfaceOrientationMaskPortrait;
+    return UIInterfaceOrientationMaskAll;
+}
 
 - (void)handleOrientationChange {
     if (!self.isViewLoaded) return;

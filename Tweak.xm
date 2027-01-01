@@ -740,7 +740,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
         if (cOri == sOri || cOri == g_hfActiveOrientation) return;
         // 系统刚完成横竖屏切换后的 0.8s 内，前台 App 的 clientSettings.interfaceOrientation 可能短暂滞留在旧方向，
         // 必须忽略，避免误将小窗掰回旧方向后又等待 1.0s 兜底纠偏。
-        if (CACurrentMediaTime() - g_hfLastSystemOriUpdateTs < 0.8) return;
+        if (HFUsesIncrementalWindowRotation() && CACurrentMediaTime() - g_hfLastSystemOriUpdateTs < 0.8) return;
 
         UIApplication *sbApp = [UIApplication sharedApplication];
         id frontApp = [sbApp respondsToSelector:@selector(_accessibilityFrontMostApplication)]
