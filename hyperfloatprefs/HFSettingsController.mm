@@ -1008,6 +1008,13 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
         @"rectangle.compress.vertical", 50, NO, YES) mutableCopy];
     rowMW[@"value"] = [@(mw) stringValue];
 
+    NSInteger swScale = [p[HF_KEY_SWITCHER_ICON_SCALE] integerValue];
+    if (swScale < 25 || swScale > 200) swScale = 100;
+    NSMutableDictionary *rowSwitcherIconScale = [HFRow(@"switcherIconScale", @"多任务长按图标大小",
+        [NSString stringWithFormat:@"%ld%%", (long)swScale],
+        @"arrow.up.left.and.arrow.down.right.circle", 50, NO, YES) mutableCopy];
+    rowSwitcherIconScale[@"value"] = [NSString stringWithFormat:@"%ld%%", (long)swScale];
+
     NSMutableDictionary *rowBlur = [HFRow(@"blur", @"模糊背景",
         nil, @"circle.lefthalf.filled", 44, NO, NO) mutableCopy];
     rowBlur[@"hfToggle"] = @([p[HF_KEY_BLUR_BACKGROUND] boolValue]);
@@ -1055,10 +1062,17 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
     rowFlingTopCornerMini[@"hfToggle"] = @([p[HF_KEY_FLING_TOP_CORNER_MINI] boolValue]);
     rowFlingTopCornerMini[@"hfPrefKey"] = HF_KEY_FLING_TOP_CORNER_MINI;
 
-    NSMutableDictionary *rowMenu = [HFRow(@"longPressMenu", @"长按弹出菜单",
-        nil, @"square.grid.2x2", 44, NO, NO) mutableCopy];
-    rowMenu[@"hfToggle"] = @([p[HF_KEY_LONG_PRESS_MENU] boolValue]);
-    rowMenu[@"hfPrefKey"] = HF_KEY_LONG_PRESS_MENU;
+    NSMutableDictionary *rowDoubleTapMiniFullscreen = [HFRow(@"doubleTapMiniFullscreen", @"双击迷你小窗全屏打开",
+        nil, @"arrow.up.left.and.arrow.down.right", 44, NO, NO) mutableCopy];
+    rowDoubleTapMiniFullscreen[@"hfToggle"] = @([p[HF_KEY_DOUBLE_TAP_MINI_FULLSCREEN] boolValue]);
+    rowDoubleTapMiniFullscreen[@"hfPrefKey"] = HF_KEY_DOUBLE_TAP_MINI_FULLSCREEN;
+
+    NSInteger dtMs = [p[HF_KEY_DOUBLE_TAP_MINI_INTERVAL_MS] integerValue];
+    if (dtMs < 50 || dtMs > 500) dtMs = 200;
+    NSMutableDictionary *rowDoubleTapMiniInterval = [HFRow(@"doubleTapMiniInterval", @"双击判定时间",
+        [NSString stringWithFormat:@"%.2f s", dtMs / 1000.0],
+        @"timer", 50, NO, YES) mutableCopy];
+    rowDoubleTapMiniInterval[@"value"] = [NSString stringWithFormat:@"%.2f s", dtMs / 1000.0];
 
     NSMutableDictionary *rowGesture = [HFRow(@"gesture", @"底部上滑唤起手势",
         nil, @"hand.draw", 44, NO, NO) mutableCopy];
@@ -1074,9 +1088,9 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
     rowNotifFloat[@"value"] = notifAnyOn ? @"已开启" : @"已关闭";
 
     // ── 各分组装配（按新分类整理） ──
-    NSArray *windowSec     = @[rowSingle, rowMax, rowFreeResize, rowSide, rowDisableBottomQuickClose, rowTapTopSideMini, rowFlingTopCornerMini];
-    NSArray *invokeSec     = @[rowNotifFloat, rowGesture, rowSwitcher, rowIconMenu, rowMenu];
-    NSArray *appearanceSec = @[rowCR, rowMW, rowBlur, rowKbd];
+    NSArray *windowSec     = @[rowSingle, rowMax, rowFreeResize, rowSide, rowDoubleTapMiniFullscreen, rowDoubleTapMiniInterval, rowDisableBottomQuickClose, rowTapTopSideMini, rowFlingTopCornerMini];
+    NSArray *invokeSec     = @[rowNotifFloat, rowGesture, rowSwitcher, rowIconMenu];
+    NSArray *appearanceSec = @[rowCR, rowMW, rowSwitcherIconScale, rowBlur, rowKbd];
     NSArray *customizeSec  = @[rowTouchZones, rowPillEditor];
 
     // ── 兼容性 ──
@@ -1232,6 +1246,16 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
             values:@[@60,@80,@100,@110,@120,@140,@160,@180,@200]
             labels:@[@"60 pt",@"80 pt",@"100 pt",@"110 pt (默认)",@"120 pt",@"140 pt",@"160 pt",@"180 pt",@"200 pt"]
             fallback:110];
+    } else if ([idf isEqual:@"switcherIconScale"]) {
+        [self pushValuePicker:HF_KEY_SWITCHER_ICON_SCALE title:@"多任务长按图标大小"
+            values:@[@25,@50,@75,@100,@125,@150,@175,@200]
+            labels:@[@"25%",@"50%",@"75%",@"100% (默认)",@"125%",@"150%",@"175%",@"200%"]
+            fallback:100];
+    } else if ([idf isEqual:@"doubleTapMiniInterval"]) {
+        [self pushValuePicker:HF_KEY_DOUBLE_TAP_MINI_INTERVAL_MS title:@"双击判定时间"
+            values:@[@50,@100,@150,@200,@250,@300,@350,@400,@450,@500]
+            labels:@[@"0.05 s",@"0.10 s",@"0.15 s",@"0.20 s (默认)",@"0.25 s",@"0.30 s",@"0.35 s",@"0.40 s",@"0.45 s",@"0.50 s"]
+            fallback:200];
     } else if ([idf isEqual:@"touchZones"]) {
         HFTouchZoneSettingsController *vc = [HFTouchZoneSettingsController new];
         [HFNavCtrl(self) pushViewController:vc animated:YES];

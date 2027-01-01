@@ -19,6 +19,8 @@ NSDictionary *HFBundleDefaultPreferences(void) {
     return @{
         HF_KEY_SINGLE_WINDOW_MODE:   @NO,
         HF_KEY_MAX_WINDOWS:          @4,
+        HF_KEY_DOUBLE_TAP_MINI_FULLSCREEN: @YES,
+        HF_KEY_DOUBLE_TAP_MINI_INTERVAL_MS: @200,
         HF_KEY_SWITCHER_LONGPRESS:   @YES,
         HF_KEY_ICON_MENU_ENABLED:    @YES,
 
@@ -30,6 +32,7 @@ NSDictionary *HFBundleDefaultPreferences(void) {
 
         HF_KEY_CORNER_RADIUS:        @28,
         HF_KEY_MINI_WINDOW_WIDTH:    @110,
+        HF_KEY_SWITCHER_ICON_SCALE:  @100,
         HF_KEY_BLUR_BACKGROUND:      @YES,
         HF_KEY_FREE_RESIZE:          @YES,
         HF_KEY_KEYBOARD_IN_WINDOW:   @NO,

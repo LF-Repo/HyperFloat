@@ -23,6 +23,7 @@
 
 - (void)applyInterfaceOrientation:(UIInterfaceOrientation)orientation duration:(NSTimeInterval)duration force:(BOOL)force;
 - (void)handleHostedScene:(id)scene didChangeOrientation:(UIInterfaceOrientation)orientation;
+- (void)handleHostedSceneDidInvalidate:(id)scene;
 - (void)hideAllForLockScreen;
 - (void)restoreAllAfterUnlock;
 - (void)refreshVisibleScenesAfterCoverSheetDismiss;

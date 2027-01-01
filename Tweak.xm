@@ -23,6 +23,8 @@ extern BOOL HFIsSwitcherMenuActive(void);
 // ============================================================================
 BOOL g_singleWindowMode = NO;
 NSInteger g_maxWindows = 4;
+BOOL g_doubleTapMiniFullscreen = YES;
+CGFloat g_doubleTapMiniInterval = 0.20;
 BOOL g_switcherLongPressEnabled = YES;
 BOOL g_iconMenuEnabled = YES;
 
@@ -34,6 +36,7 @@ NSInteger g_notifNCHoldMode = HFNotifHoldModeHoldPullRelease;
 
 CGFloat g_cornerRadius = 28.0;
 CGFloat g_miniWindowWidth = 110.0;
+CGFloat g_switcherIconScale = 100.0;
 BOOL g_blurBackgroundEnabled = YES;
 BOOL g_freeResizeEnabled = YES;
 BOOL g_keyboardInWindowEnabled = NO;
@@ -753,6 +756,30 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
             HFLog(@"[SceneRotate] exception: %@", e);
         }
     });
+}
+
+- (void)_invalidateWithTransitionContext:(id)context {
+    NSString *ident = [self identifier];
+    BOOL shouldCheck = (ident.length > 0 && g_hostedBundleIDs.count > 0);
+    if (shouldCheck) {
+        shouldCheck = NO;
+        for (NSString *bid in [g_hostedBundleIDs copy]) {
+            if ([ident containsString:bid]) {
+                shouldCheck = YES;
+                break;
+            }
+        }
+    }
+    if (shouldCheck) {
+        __weak FBScene *weakScene = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            FBScene *strongScene = weakScene;
+            if (strongScene) {
+                [[HyperWindowManager sharedManager] handleHostedSceneDidInvalidate:strongScene];
+            }
+        });
+    }
+    %orig(context);
 }
 
 %end

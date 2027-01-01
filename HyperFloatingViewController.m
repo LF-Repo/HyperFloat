@@ -148,6 +148,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     UIPanGestureRecognizer *_panGesture;
     UITapGestureRecognizer *_tapGesture;
     UILongPressGestureRecognizer *_longPressGesture;
+    dispatch_source_t _procExitSource;
+    UIControl *_miniDoubleTapOverlay;
+    dispatch_block_t _miniDoubleTapExpireBlock;
 }
 @end
 
@@ -155,11 +158,49 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self _cancelMiniDoubleTapOverlay];
+    [self _stopProcessExitMonitor];
     [self _cancelCornerArcsTimer];
     [self _cancelShellOutlineTimer];
     [self _invalidateForegroundAssertions];
     [self _invalidateKeyboardExtensionAssertions];
     [self stopObservingLayerManager];
+}
+
+- (void)_stopProcessExitMonitor {
+    if (_procExitSource) {
+        dispatch_source_cancel(_procExitSource);
+        _procExitSource = nil;
+    }
+}
+
+- (void)_startProcessExitMonitorForPid:(pid_t)pid {
+    [self _stopProcessExitMonitor];
+    if (pid <= 0) return;
+
+    dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)pid, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
+    if (!source) return;
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_event_handler(source, ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if (strongSelf.hostedPid != pid || strongSelf.currentState == HyperFloatingStateHidden) return;
+        HFLog(@"Hosted app process exited (pid=%d, app=%@) -> closing floating window", pid, strongSelf.hostedBundleID);
+        [strongSelf dismissWithShrinkAnimation];
+    });
+    _procExitSource = source;
+    dispatch_resume(source);
+}
+
+- (void)setHostedPid:(pid_t)hostedPid {
+    if (_hostedPid == hostedPid) return;
+    _hostedPid = hostedPid;
+    if (hostedPid > 0) {
+        [self _startProcessExitMonitorForPid:hostedPid];
+    } else {
+        [self _stopProcessExitMonitor];
+    }
 }
 
 - (void)_prefsDidReload {
@@ -817,6 +858,17 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [_windowWrapperView bringSubviewToFront:_bottomTouchOverlay];
     [_windowWrapperView bringSubviewToFront:_bottomLeftCornerOverlay];
     [_windowWrapperView bringSubviewToFront:_bottomRightCornerOverlay];
+    if (_miniDoubleTapOverlay && !_miniDoubleTapOverlay.hidden) {
+        _miniDoubleTapOverlay.frame = CGRectMake(0.0, 0.0, sz.width, sz.height);
+        _miniDoubleTapOverlay.backgroundColor = g_showTouchZoneOverlay
+            ? [UIColor colorWithRed:1.0 green:0.15 blue:0.15 alpha:0.32]
+            : [UIColor colorWithWhite:0.0 alpha:0.01];
+        _miniDoubleTapOverlay.layer.borderWidth = g_showTouchZoneOverlay ? 1.5 : 0.0;
+        _miniDoubleTapOverlay.layer.borderColor = g_showTouchZoneOverlay
+            ? [UIColor colorWithRed:1.0 green:0.0 blue:0.0 alpha:0.9].CGColor
+            : nil;
+        [_windowWrapperView bringSubviewToFront:_miniDoubleTapOverlay];
+    }
 }
 
 - (void)_setWindowCornerRadius:(CGFloat)radius {
@@ -1082,6 +1134,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 #pragma mark - 手势代理（控制大窗热区，避免拦截 App 内部正常点击）
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if (_miniDoubleTapOverlay && !_miniDoubleTapOverlay.hidden && touch.view == _miniDoubleTapOverlay) {
+        return NO;
+    }
     CGPoint ptInSelf = [touch locationInView:self.view];
 
     // 非大窗态（小窗/贴边态）整个容器都响应点击、长按与拖动
@@ -1731,6 +1786,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 #pragma mark - 托管入口与清理
 
 - (void)hostApplication:(id)app {
+    [self _cancelMiniDoubleTapOverlay];
     [self stopObservingLayerManager];
     [self _clearFullscreenKeyboardViews];
     [self _invalidateForegroundAssertions];
@@ -2557,6 +2613,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 - (void)dismissWithShrinkAnimation {
     if (_currentState == HyperFloatingStateHidden) return;
 
+    [self _cancelMiniDoubleTapOverlay];
     [self _cancelCornerArcsTimer];
     [self _cancelShellOutlineTimer];
     [self _hidePillImmediately];
@@ -2965,6 +3022,63 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
 #pragma mark - 点击与拖动交互
 
+- (void)_cancelMiniDoubleTapOverlay {
+    if (_miniDoubleTapExpireBlock) {
+        dispatch_block_cancel(_miniDoubleTapExpireBlock);
+        _miniDoubleTapExpireBlock = nil;
+    }
+    if (_miniDoubleTapOverlay) {
+        _miniDoubleTapOverlay.hidden = YES;
+        _miniDoubleTapOverlay.userInteractionEnabled = NO;
+    }
+}
+
+- (void)_armMiniDoubleTapOverlay {
+    [self _cancelMiniDoubleTapOverlay];
+    if (!g_doubleTapMiniFullscreen || !self.windowWrapperView) return;
+
+    if (!_miniDoubleTapOverlay) {
+        _miniDoubleTapOverlay = [[UIControl alloc] initWithFrame:self.windowWrapperView.bounds];
+        _miniDoubleTapOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        // 必须使用 alpha=0.01，确保 BackBoardd 稳定拦截触摸，不穿透到远程 FBScene 图层
+        _miniDoubleTapOverlay.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];
+        _miniDoubleTapOverlay.exclusiveTouch = YES;
+        [_miniDoubleTapOverlay addTarget:self action:@selector(_handleMiniDoubleTapOverlayTapped:) forControlEvents:UIControlEventTouchDown];
+        [self.windowWrapperView addSubview:_miniDoubleTapOverlay];
+    }
+
+    _miniDoubleTapOverlay.frame = self.windowWrapperView.bounds;
+    _miniDoubleTapOverlay.backgroundColor = g_showTouchZoneOverlay
+        ? [UIColor colorWithRed:1.0 green:0.15 blue:0.15 alpha:0.32]
+        : [UIColor colorWithWhite:0.0 alpha:0.01];
+    _miniDoubleTapOverlay.layer.borderWidth = g_showTouchZoneOverlay ? 1.5 : 0.0;
+    _miniDoubleTapOverlay.layer.borderColor = g_showTouchZoneOverlay
+        ? [UIColor colorWithRed:1.0 green:0.0 blue:0.0 alpha:0.9].CGColor
+        : nil;
+    _miniDoubleTapOverlay.userInteractionEnabled = YES;
+    _miniDoubleTapOverlay.hidden = NO;
+    [self.windowWrapperView bringSubviewToFront:_miniDoubleTapOverlay];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_block_t expireBlock = dispatch_block_create(0, ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf->_miniDoubleTapExpireBlock = nil;
+        [strongSelf _cancelMiniDoubleTapOverlay];
+    });
+    _miniDoubleTapExpireBlock = expireBlock;
+    NSTimeInterval interval = MAX(0.05, MIN(0.50, g_doubleTapMiniInterval));
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(interval * NSEC_PER_SEC)), dispatch_get_main_queue(), expireBlock);
+}
+
+- (void)_handleMiniDoubleTapOverlayTapped:(id)sender {
+    (void)sender;
+    [self _cancelMiniDoubleTapOverlay];
+    if (_currentState == HyperFloatingStateHidden || !self.hostedBundleID.length) return;
+    HFLog(@"Double-tap mini overlay tapped -> expanding to fullscreen");
+    [self _expandToFullscreen];
+}
+
 - (void)handleTap:(UITapGestureRecognizer *)gesture {
     if (_currentState == HyperFloatingStateDockedLeft || _currentState == HyperFloatingStateDockedRight) {
         // 恢复进入贴边单图标之前的形态（大窗或迷你小窗），位置由当前图标坐标通过纯函数就近反推
@@ -3015,6 +3129,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         // 按迷你小窗当前的全屏相对比例位置直接展开回大窗（不缓存旧坐标）
         self.expandedFrame = [self _computeExpandedFrameFromMiniRect:self.windowWrapperView.frame];
         [self switchToState:HyperFloatingStateExpanded animated:YES];
+        if (g_doubleTapMiniFullscreen) {
+            [self _armMiniDoubleTapOverlay];
+        }
         return;
     }
 

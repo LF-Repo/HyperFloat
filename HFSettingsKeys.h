@@ -3,7 +3,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 
 // ── 版本与通知 ──
-#define HF_VERSION_STRING               @"1.0.9"
+#define HF_VERSION_STRING               @"1.0.10"
 #define HF_PREFS_DOMAIN                 @"com.lf.hyperfloat"
 #define HF_PREFS_CHANGED_NOTIFICATION   @"com.lf.hyperfloat/prefsChanged"
 #define HF_OPEN_TEST_WIN_NOTIFICATION   @"com.lf.hyperfloat/openTestWindow"
@@ -11,6 +11,8 @@
 // ── 浮窗行为 ──
 #define HF_KEY_SINGLE_WINDOW_MODE       @"HFSingleWindowMode"
 #define HF_KEY_MAX_WINDOWS              @"HFMaxWindows"
+#define HF_KEY_DOUBLE_TAP_MINI_FULLSCREEN @"HFDoubleTapMiniFullscreen"
+#define HF_KEY_DOUBLE_TAP_MINI_INTERVAL_MS @"HFDoubleTapMiniIntervalMs"
 #define HF_KEY_SWITCHER_LONGPRESS       @"HFSwitcherLongPress"
 #define HF_KEY_ICON_MENU_ENABLED        @"HFIconMenuEnabled"
 
@@ -24,6 +26,7 @@
 // ── 外观与输入法 ──
 #define HF_KEY_CORNER_RADIUS            @"HFCornerRadius"
 #define HF_KEY_MINI_WINDOW_WIDTH        @"HFMiniWindowWidth"
+#define HF_KEY_SWITCHER_ICON_SCALE      @"HFSwitcherIconScale"
 #define HF_KEY_BLUR_BACKGROUND          @"HFBlurBackground"
 #define HF_KEY_FREE_RESIZE              @"HFFreeResizeEnabled"
 #define HF_KEY_KEYBOARD_IN_WINDOW       @"keyboardInWindowEnabled"

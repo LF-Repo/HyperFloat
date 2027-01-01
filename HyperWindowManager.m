@@ -397,6 +397,18 @@
     }
 }
 
+- (void)handleHostedSceneDidInvalidate:(id)scene {
+    if (!scene) return;
+    for (HyperFloatingWindow *w in [_windows copy]) {
+        if (!w || w.hyperVC.currentState == HyperFloatingStateHidden) continue;
+        if (w.hyperVC.hostedFBScene == scene) {
+            HFLog(@"Hosted scene %@ invalidated (app=%@) -> closing its floating window", scene, w.hyperVC.hostedBundleID);
+            [w.hyperVC dismissWithShrinkAnimation];
+            break;
+        }
+    }
+}
+
 - (void)hideAllForLockScreen {
     for (HyperFloatingWindow *w in [_windows copy]) {
         if (!w.isHidden && w.hyperVC.currentState != HyperFloatingStateHidden) {

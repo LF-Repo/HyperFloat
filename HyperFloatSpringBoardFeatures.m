@@ -308,9 +308,9 @@ static const void *kHFCardLongPressGestureKey = &kHFCardLongPressGestureKey;
     return controller;
 }
 
-- (UIButton *)_iconButtonWithSymbol:(NSString *)symbol action:(SEL)action accessibilityLabel:(NSString *)label {
+- (UIButton *)_iconButtonWithSymbol:(NSString *)symbol action:(SEL)action accessibilityLabel:(NSString *)label scale:(CGFloat)scale {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:25 weight:UIImageSymbolWeightMedium];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:(25.0 * scale) weight:UIImageSymbolWeightMedium];
     UIImage *img = [UIImage systemImageNamed:symbol withConfiguration:cfg];
     [btn setImage:img forState:UIControlStateNormal];
     btn.tintColor = UIColor.labelColor;
@@ -400,9 +400,10 @@ static const void *kHFCardLongPressGestureKey = &kHFCardLongPressGestureKey;
     [win addSubview:overlay];
     self.dismissOverlay = overlay;
 
-    // 横向大矩形毛玻璃弹窗（大一倍尺寸：192×72，无文字，中间竖线分隔，左大窗右小窗）
-    CGFloat pillW = 192.0;
-    CGFloat pillH = 72.0;
+    // 横向大矩形毛玻璃弹窗（默认 192×72，按多任务长按图标大小设置 25%~200% 等比缩放）
+    CGFloat scale = MAX(0.25, MIN(2.0, g_switcherIconScale / 100.0));
+    CGFloat pillW = round(192.0 * scale);
+    CGFloat pillH = round(72.0 * scale);
     CGFloat x = pointInWindow.x - pillW * 0.5;
     CGFloat y = pointInWindow.y - pillH * 0.5;
     x = MAX(14.0, MIN(x, win.bounds.size.width - pillW - 14.0));
@@ -410,20 +411,21 @@ static const void *kHFCardLongPressGestureKey = &kHFCardLongPressGestureKey;
 
     UIVisualEffectView *pill = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
     pill.frame = CGRectMake(x, y, pillW, pillH);
-    pill.layer.cornerRadius = 20.0;
+    pill.layer.cornerRadius = 20.0 * scale;
     pill.layer.masksToBounds = YES;
     pill.layer.borderWidth = 0.5;
     pill.layer.borderColor = [[UIColor labelColor] colorWithAlphaComponent:0.16].CGColor;
 
     CGFloat halfW = pillW * 0.5;
-    UIButton *maxBtn = [self _iconButtonWithSymbol:@"arrow.up.left.and.arrow.down.right" action:@selector(maxTapped:) accessibilityLabel:@"大窗"];
+    UIButton *maxBtn = [self _iconButtonWithSymbol:@"arrow.up.left.and.arrow.down.right" action:@selector(maxTapped:) accessibilityLabel:@"大窗" scale:scale];
     maxBtn.frame = CGRectMake(0.0, 0.0, halfW, pillH);
 
-    UIButton *miniBtn = [self _iconButtonWithSymbol:@"pip.enter" action:@selector(miniTapped:) accessibilityLabel:@"小窗"];
+    UIButton *miniBtn = [self _iconButtonWithSymbol:@"pip.enter" action:@selector(miniTapped:) accessibilityLabel:@"小窗" scale:scale];
     miniBtn.frame = CGRectMake(halfW, 0.0, halfW, pillH);
 
     CGFloat sepW = 1.0 / [UIScreen mainScreen].scale;
-    UIView *divider = [[UIView alloc] initWithFrame:CGRectMake(halfW - sepW * 0.5, 14.0, sepW, pillH - 28.0)];
+    CGFloat sepInset = 14.0 * scale;
+    UIView *divider = [[UIView alloc] initWithFrame:CGRectMake(halfW - sepW * 0.5, sepInset, sepW, MAX(4.0, pillH - sepInset * 2.0))];
     divider.backgroundColor = [UIColor separatorColor];
     divider.userInteractionEnabled = NO;
 

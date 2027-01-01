@@ -13,6 +13,8 @@
 // ============================================================================
 extern BOOL g_singleWindowMode;
 extern NSInteger g_maxWindows;
+extern BOOL g_doubleTapMiniFullscreen;
+extern CGFloat g_doubleTapMiniInterval;
 extern BOOL g_switcherLongPressEnabled;
 extern BOOL g_iconMenuEnabled;
 
@@ -32,6 +34,7 @@ extern NSInteger g_notifNCHoldMode;
 
 extern CGFloat g_cornerRadius;
 extern CGFloat g_miniWindowWidth;
+extern CGFloat g_switcherIconScale;
 extern BOOL g_blurBackgroundEnabled;
 extern BOOL g_freeResizeEnabled;
 extern BOOL g_keyboardInWindowEnabled;
@@ -114,6 +117,8 @@ static inline void HFReloadPreferences(void) {
 
     g_singleWindowMode          = HFPrefBool(prefs,  HF_KEY_SINGLE_WINDOW_MODE,  NO);
     g_maxWindows                = HFPrefInt(prefs,   HF_KEY_MAX_WINDOWS,         4,    1,    8);
+    g_doubleTapMiniFullscreen   = HFPrefBool(prefs,  HF_KEY_DOUBLE_TAP_MINI_FULLSCREEN, YES);
+    g_doubleTapMiniInterval     = HFPrefFloat(prefs, HF_KEY_DOUBLE_TAP_MINI_INTERVAL_MS, 200.0, 50.0, 500.0) / 1000.0;
     g_switcherLongPressEnabled  = HFPrefBool(prefs,  HF_KEY_SWITCHER_LONGPRESS,  YES);
     g_iconMenuEnabled           = HFPrefBool(prefs,  HF_KEY_ICON_MENU_ENABLED,   YES);
 
@@ -125,6 +130,7 @@ static inline void HFReloadPreferences(void) {
 
     g_cornerRadius              = HFPrefFloat(prefs, HF_KEY_CORNER_RADIUS,       28.0, 0.0,  40.0);
     g_miniWindowWidth           = HFPrefFloat(prefs, HF_KEY_MINI_WINDOW_WIDTH,   110.0, 60.0, 200.0);
+    g_switcherIconScale         = HFPrefFloat(prefs, HF_KEY_SWITCHER_ICON_SCALE, 100.0, 25.0, 200.0);
     g_blurBackgroundEnabled     = HFPrefBool(prefs,  HF_KEY_BLUR_BACKGROUND,     YES);
     g_freeResizeEnabled         = HFPrefBool(prefs,  HF_KEY_FREE_RESIZE,         YES);
     g_keyboardInWindowEnabled   = HFPrefBool(prefs,  HF_KEY_KEYBOARD_IN_WINDOW,  NO);
