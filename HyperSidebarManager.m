@@ -137,6 +137,21 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
     return self;
 }
 
+- (BOOL)_canAffectStatusBarAppearance { return NO; }
+- (BOOL)_shouldControlAutorotation { return NO; }
+- (BOOL)_shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)orientation {
+    (void)orientation;
+    return NO;
+}
+- (BOOL)_shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)orientation
+                              checkForDismissal:(BOOL)check
+                             isRotationDisabled:(BOOL *)disabled {
+    (void)orientation;
+    (void)check;
+    if (disabled) *disabled = YES;
+    return NO;
+}
+
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.isHidden || self.alpha <= 0.01 || !g_sidebarEnabled) return nil;
     HyperSidebarViewController *vc = self.sidebarVC;
@@ -238,7 +253,10 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
 
 - (void)applyInterfaceOrientation:(UIInterfaceOrientation)orientation duration:(NSTimeInterval)duration force:(BOOL)force {
     if (!HFSidebarValidOrientation(orientation)) return;
-    if (!force && self.sidebarOrientation == orientation) return;
+    if (!force && self.sidebarOrientation == orientation) {
+        [self _applyTransformAndBoundsForOrientation:orientation];
+        return;
+    }
     self.sidebarOrientation = orientation;
 
     void (^apply)(void) = ^{
@@ -246,7 +264,14 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
         [self.sidebarVC relayoutForCurrentBounds];
     };
     if (duration > 0.01 && !self.isHidden) {
-        [UIView animateWithDuration:duration delay:0 options:(UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState) animations:apply completion:nil];
+        __weak typeof(self) weakSelf = self;
+        [UIView animateWithDuration:duration delay:0 options:(UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState) animations:apply completion:^(BOOL finished) {
+            (void)finished;
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf || strongSelf.sidebarOrientation != orientation) return;
+            [strongSelf _applyTransformAndBoundsForOrientation:orientation];
+            [strongSelf.sidebarVC relayoutForCurrentBounds];
+        }];
     } else {
         [UIView performWithoutAnimation:apply];
     }
@@ -309,6 +334,11 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
 - (BOOL)isDraggingIcon { return _isDraggingIcon; }
 - (UIView *)handleHitView { return _handleHitView; }
 - (UIView *)panelShadowWrapper { return _panelShadowWrapper; }
+
+// 禁止 UIKit 对 HyperSidebarWindow 做底层自动旋转，避免与手动 transform 叠加导致二次旋转和系统黑边旋转动画
+- (BOOL)shouldAutorotate { return NO; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskPortrait; }
+- (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation { return UIInterfaceOrientationPortrait; }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -1144,6 +1174,9 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
     _window = [[HyperSidebarWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     _window.rootViewController = _vc;
     _window.sidebarVC = _vc;
+    _window.sidebarOrientation = HFSidebarValidOrientation(g_hfActiveOrientation)
+        ? g_hfActiveOrientation
+        : UIInterfaceOrientationPortrait;
     [_window ensureBoundToMainScene];
 }
 

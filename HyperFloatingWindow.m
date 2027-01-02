@@ -46,6 +46,21 @@ static CGFloat HFRotationAngleForOrientation(UIInterfaceOrientation orientation)
     return self;
 }
 
+- (BOOL)_canAffectStatusBarAppearance { return NO; }
+- (BOOL)_shouldControlAutorotation { return NO; }
+- (BOOL)_shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)orientation {
+    (void)orientation;
+    return NO;
+}
+- (BOOL)_shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)orientation
+                              checkForDismissal:(BOOL)check
+                             isRotationDisabled:(BOOL *)disabled {
+    (void)orientation;
+    (void)check;
+    if (disabled) *disabled = YES;
+    return NO;
+}
+
 - (void)_bringToFrontIfNeeded {
     if (g_singleWindowMode) return;
     HyperWindowManager *mgr = [HyperWindowManager sharedManager];
