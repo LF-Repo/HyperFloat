@@ -311,6 +311,9 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
     NSArray<NSString *> *_currentBundleIDs;
     NSMutableArray<UIView *> *_iconItemViews;
 
+    // 灵动岛/刘海实时适配框覆盖层（纯展示、不拦截触控）
+    UIView *_cutoutOverlayView;
+
     // 状态与动画代际防竞态
     BOOL _isExpanded;
     NSUInteger _animGeneration;
@@ -453,6 +456,16 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
     }
     [_scrollMaskContainer addSubview:_iconScrollView];
 
+    // 3. 灵动岛/刘海适配框实时预览层（纯视觉提示，完全透传触控）
+    _cutoutOverlayView = [[UIView alloc] initWithFrame:CGRectZero];
+    _cutoutOverlayView.userInteractionEnabled = NO;
+    _cutoutOverlayView.backgroundColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.28];
+    _cutoutOverlayView.layer.borderColor = [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.92].CGColor;
+    _cutoutOverlayView.layer.borderWidth = 2.0;
+    _cutoutOverlayView.layer.cornerCurve = kCACornerCurveContinuous;
+    _cutoutOverlayView.hidden = YES;
+    [self.view addSubview:_cutoutOverlayView];
+
     [self _updateSidebarAppearance];
     [self reloadAppearanceAndApps];
 }
@@ -560,7 +573,66 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
     }
 }
 
-#pragma mark - 几何布局计算
+#pragma mark - 几何布局计算与灵动岛/刘海横屏避让
+
+- (UIInterfaceOrientation)_currentSidebarOrientation {
+    if ([self.view.window isKindOfClass:[HyperSidebarWindow class]]) {
+        UIInterfaceOrientation winOri = ((HyperSidebarWindow *)self.view.window).sidebarOrientation;
+        if (HFSidebarValidOrientation(winOri)) return winOri;
+    }
+    if (HFSidebarValidOrientation(g_hfActiveOrientation)) {
+        return g_hfActiveOrientation;
+    }
+    return UIInterfaceOrientationPortrait;
+}
+
+- (BOOL)_isCutoutOnSide:(BOOL)isRight {
+    UIInterfaceOrientation ori = [self _currentSidebarOrientation];
+    // 仅在横屏且侧边栏位于物理刘海/灵动岛一侧时生效：
+    // LandscapeRight -> 刘海/灵动岛在屏幕左侧；LandscapeLeft -> 刘海/灵动岛在屏幕右侧
+    if (ori == UIInterfaceOrientationLandscapeRight) return !isRight;
+    if (ori == UIInterfaceOrientationLandscapeLeft)  return isRight;
+    return NO;
+}
+
+- (CGRect)_cutoutRectInCurrentBounds {
+    CGRect b = self.view.bounds;
+    CGFloat W = b.size.width;
+    CGFloat H = b.size.height;
+    CGFloat topOffset = MAX(0.0, MIN(g_sidebarCutoutTopOffset, 120.0));
+    CGFloat cutoutLen = MAX(40.0, MIN(g_sidebarCutoutLength, 320.0));
+    CGFloat cutoutDepth = MAX(10.0, MIN(g_sidebarCutoutWidth, 120.0));
+
+    UIInterfaceOrientation ori = [self _currentSidebarOrientation];
+    if (ori == UIInterfaceOrientationLandscapeRight) {
+        // 刘海/灵动岛在左侧边缘
+        return CGRectMake(topOffset, (H - cutoutLen) * 0.5, cutoutDepth, cutoutLen);
+    }
+    if (ori == UIInterfaceOrientationLandscapeLeft) {
+        // 刘海/灵动岛在右侧边缘
+        return CGRectMake(W - topOffset - cutoutDepth, (H - cutoutLen) * 0.5, cutoutDepth, cutoutLen);
+    }
+    if (ori == UIInterfaceOrientationPortraitUpsideDown) {
+        return CGRectMake((W - cutoutLen) * 0.5, H - topOffset - cutoutDepth, cutoutLen, cutoutDepth);
+    }
+    // Portrait: 刘海/灵动岛在物理顶部居中
+    return CGRectMake((W - cutoutLen) * 0.5, topOffset, cutoutLen, cutoutDepth);
+}
+
+- (void)_updateCutoutOverlay {
+    if (!_cutoutOverlayView) return;
+    if (!g_sidebarCutoutShowOverlay || CGRectIsEmpty(self.view.bounds)) {
+        _cutoutOverlayView.hidden = YES;
+        return;
+    }
+    CGRect r = [self _cutoutRectInCurrentBounds];
+    _cutoutOverlayView.frame = r;
+    CGFloat minSide = MIN(r.size.width, r.size.height);
+    _cutoutOverlayView.layer.cornerRadius = (g_sidebarCutoutTopOffset > 0.5)
+        ? MIN(18.5, minSide * 0.48)
+        : MIN(12.0, minSide * 0.35);
+    _cutoutOverlayView.hidden = NO;
+}
 
 - (void)_safeInsetsTop:(CGFloat *)outTop bottom:(CGFloat *)outBottom {
     CGRect b = self.view.bounds;
@@ -584,6 +656,40 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
     CGFloat centerY = MAX(minCenterY, MIN(b.size.height * yRatio, maxCenterY));
 
     CGFloat x = isRight ? (b.size.width - hitW) : 0.0;
+
+    // 1. 横屏侧边条自动避开灵动岛/刘海：仅在横屏且位于刘海/灵动岛一侧时生效
+    if (g_sidebarCutoutAvoidBar && [self _isCutoutOnSide:isRight]) {
+        CGRect cutout = [self _cutoutRectInCurrentBounds];
+        CGFloat gap = 6.0;
+        CGFloat cutoutMinY = CGRectGetMinY(cutout) - gap;
+        CGFloat cutoutMaxY = CGRectGetMaxY(cutout) + gap;
+        CGFloat barTop = centerY - barLen * 0.5;
+        CGFloat barBottom = centerY + barLen * 0.5;
+
+        if (barBottom > cutoutMinY && barTop < cutoutMaxY) {
+            CGFloat aboveMinTop = topSafe + 4.0;
+            CGFloat belowMaxBottom = b.size.height - bottomSafe - 4.0;
+            CGFloat availAbove = cutoutMinY - aboveMinTop;
+            CGFloat availBelow = belowMaxBottom - cutoutMaxY;
+            BOOL canAbove = (availAbove >= barLen);
+            BOOL canBelow = (availBelow >= barLen);
+            CGFloat aboveCenterY = cutoutMinY - barLen * 0.5;
+            CGFloat belowCenterY = cutoutMaxY + barLen * 0.5;
+
+            if (canAbove && canBelow) {
+                centerY = (fabs(centerY - aboveCenterY) <= fabs(centerY - belowCenterY)) ? aboveCenterY : belowCenterY;
+            } else if (canAbove) {
+                centerY = aboveCenterY;
+            } else if (canBelow) {
+                centerY = belowCenterY;
+            } else {
+                // 上下边缘空间均不足以容纳当前侧边条长度时，兜底向屏幕内侧避让出刘海/灵动岛区域
+                x = isRight ? (CGRectGetMinX(cutout) - 4.0 - hitW) : (CGRectGetMaxX(cutout) + 4.0);
+                x = MAX(0.0, MIN(x, b.size.width - hitW));
+            }
+        }
+    }
+
     return CGRectMake(x, centerY - hitH * 0.5, hitW, hitH);
 }
 
@@ -619,7 +725,46 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
 
     CGFloat edgeMargin = 12.0;
     CGFloat x = g_sidebarIsRight ? (b.size.width - panelW - edgeMargin) : edgeMargin;
-    return CGRectMake(x, y, panelW, panelH);
+    CGRect panelFrame = CGRectMake(x, y, panelW, panelH);
+
+    // 2. 横屏侧边栏展开自动避开灵动岛/刘海：展开至刘海之外的就近位置
+    if (g_sidebarCutoutAvoidPanel && [self _isCutoutOnSide:g_sidebarIsRight]) {
+        CGRect cutout = [self _cutoutRectInCurrentBounds];
+        CGFloat gap = 8.0;
+        if (CGRectIntersectsRect(panelFrame, CGRectInset(cutout, -4.0, -4.0))) {
+            // 候选 1：水平向屏内避开刘海/灵动岛（横屏宽度充足，恒可行）
+            CGFloat inwardX = g_sidebarIsRight
+                ? (CGRectGetMinX(cutout) - gap - panelW)
+                : (CGRectGetMaxX(cutout) + gap);
+            inwardX = MAX(8.0, MIN(inwardX, b.size.width - panelW - 8.0));
+            CGRect bestFrame = CGRectMake(inwardX, y, panelW, panelH);
+            CGFloat bestDist = fabs(inwardX - x);
+
+            // 候选 2：刘海/灵动岛上方（若面板高度放得下且更近）
+            CGFloat aboveY = CGRectGetMinY(cutout) - gap - panelH;
+            if (aboveY >= minY) {
+                CGFloat d = fabs(aboveY - y);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestFrame = CGRectMake(x, aboveY, panelW, panelH);
+                }
+            }
+
+            // 候选 3：刘海/灵动岛下方（若面板高度放得下且更近）
+            CGFloat belowY = CGRectGetMaxY(cutout) + gap;
+            if (belowY + panelH <= b.size.height - bottomSafe - 8.0) {
+                CGFloat d = fabs(belowY - y);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestFrame = CGRectMake(x, belowY, panelW, panelH);
+                }
+            }
+
+            panelFrame = bestFrame;
+        }
+    }
+
+    return panelFrame;
 }
 
 - (void)_updateScrollFadeMask {
@@ -633,6 +778,7 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
 
 - (void)relayoutForCurrentBounds {
     if (CGRectIsEmpty(self.view.bounds)) return;
+    _handleHitView.hidden = !g_sidebarEnabled;
     _handleHitView.frame = [self _restHandleHitFrameForIsRight:g_sidebarIsRight yRatio:g_sidebarYRatio];
     _handleSecureField.frame = _handleHitView.bounds;
     if (_handleSecureCanvas) {
@@ -661,6 +807,7 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
         [self _updateScrollFadeMask];
         _panelShadowWrapper.transform = savedTransform;
     }
+    [self _updateCutoutOverlay];
 }
 
 - (void)reloadAppearanceAndApps {
@@ -715,9 +862,10 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
 #pragma mark - 展开 / 收起核心动效（非等比弹性形变 + 原路坍缩）
 
 - (CGAffineTransform)_collapsedPanelTransformForFrame:(CGRect)panelFrame {
-    // 锚点偏移到靠近边缘的触发条位置，实现“从触发条撑开 / 坍缩回触发条”的非等比缩放形变
-    CGFloat edgeShift = g_sidebarIsRight ? (panelFrame.size.width * 0.42 + 10.0) : -(panelFrame.size.width * 0.42 + 10.0);
+    // 锚点偏移到触发条位置，实现“从触发条撑开 / 坍缩回触发条”的非等比缩放形变（兼容刘海避让偏移）
     CGRect handleFrame = [self _restHandleHitFrameForIsRight:g_sidebarIsRight yRatio:g_sidebarYRatio];
+    CGFloat edgeShift = CGRectGetMidX(handleFrame) - CGRectGetMidX(panelFrame);
+    edgeShift = MAX(-120.0, MIN(edgeShift, 120.0));
     CGFloat dy = (CGRectGetMidY(handleFrame) - CGRectGetMidY(panelFrame)) * 0.35;
     CGAffineTransform scale = CGAffineTransformMakeScale(0.24, 0.56);
     CGAffineTransform trans = CGAffineTransformMakeTranslation(edgeShift, dy);
@@ -1184,7 +1332,7 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
 }
 
 - (void)_updateWindowVisibilityAnimated:(BOOL)animated {
-    BOOL shouldShow = (g_sidebarEnabled && !_hiddenForLockScreen && !_hiddenForNC && !_hiddenForCC);
+    BOOL shouldShow = ((g_sidebarEnabled || g_sidebarCutoutShowOverlay) && !_hiddenForLockScreen && !_hiddenForNC && !_hiddenForCC);
     if (!shouldShow) {
         if (!_window) return;
         [_vc collapseAnimated:NO];
@@ -1193,7 +1341,7 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
                 self->_window.alpha = 0.0;
             } completion:^(BOOL finished) {
                 (void)finished;
-                if (!g_sidebarEnabled || self->_hiddenForLockScreen || self->_hiddenForNC || self->_hiddenForCC) {
+                if ((!g_sidebarEnabled && !g_sidebarCutoutShowOverlay) || self->_hiddenForLockScreen || self->_hiddenForNC || self->_hiddenForCC) {
                     self->_window.hidden = YES;
                 }
             }];
@@ -1206,6 +1354,9 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
 
     [self _ensureWindowCreated];
     [_window ensureBoundToMainScene];
+    if (!g_sidebarEnabled) {
+        [_vc collapseAnimated:NO];
+    }
     [_vc reloadAppearanceAndApps];
     if (_window.isHidden || _window.alpha < 0.99) {
         _window.hidden = NO;

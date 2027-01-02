@@ -60,6 +60,13 @@ NSDictionary *HFBundleDefaultPreferences(void) {
         HF_KEY_SIDEBAR_Y_RATIO:      @0.26,
         HF_KEY_SIDEBAR_APPS:         @[],
         HF_KEY_SIDEBAR_CUSTOM_ICONS: @{},
+        HF_KEY_SIDEBAR_CUTOUT_SHOW_OVERLAY: @NO,
+        HF_KEY_SIDEBAR_CUTOUT_AVOID_BAR:    @NO,
+        HF_KEY_SIDEBAR_CUTOUT_AVOID_PANEL:  @NO,
+        HF_KEY_SIDEBAR_CUTOUT_PRESET:       @"iPhone15Pro",
+        HF_KEY_SIDEBAR_CUTOUT_TOP_OFFSET:   @11.0,
+        HF_KEY_SIDEBAR_CUTOUT_LENGTH:       @126.0,
+        HF_KEY_SIDEBAR_CUTOUT_WIDTH:        @37.0,
 
         HF_KEY_SIDE_DOCKING:         @YES,
         HF_KEY_DISABLE_BOTTOM_BAR_QUICK_CLOSE: @NO,

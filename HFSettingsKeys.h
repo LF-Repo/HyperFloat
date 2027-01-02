@@ -51,6 +51,13 @@
 #define HF_KEY_SIDEBAR_Y_RATIO          @"HFSidebarYRatio"
 #define HF_KEY_SIDEBAR_APPS             @"HFSidebarApps"
 #define HF_KEY_SIDEBAR_CUSTOM_ICONS     @"HFSidebarCustomIcons"
+#define HF_KEY_SIDEBAR_CUTOUT_SHOW_OVERLAY @"HFSidebarCutoutShowOverlay"
+#define HF_KEY_SIDEBAR_CUTOUT_AVOID_BAR    @"HFSidebarCutoutAvoidBar"
+#define HF_KEY_SIDEBAR_CUTOUT_AVOID_PANEL  @"HFSidebarCutoutAvoidPanel"
+#define HF_KEY_SIDEBAR_CUTOUT_PRESET       @"HFSidebarCutoutPreset"
+#define HF_KEY_SIDEBAR_CUTOUT_TOP_OFFSET   @"HFSidebarCutoutTopOffset"
+#define HF_KEY_SIDEBAR_CUTOUT_LENGTH       @"HFSidebarCutoutLength"
+#define HF_KEY_SIDEBAR_CUTOUT_WIDTH        @"HFSidebarCutoutWidth"
 
 // ── 手势与触控热区 ──
 #define HF_KEY_SIDE_DOCKING             @"HFSideDocking"

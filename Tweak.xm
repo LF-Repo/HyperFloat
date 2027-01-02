@@ -57,6 +57,12 @@ BOOL g_sidebarIsRight = NO;
 CGFloat g_sidebarYRatio = 0.26;
 NSArray<NSString *> *g_sidebarApps = nil;
 NSDictionary<NSString *, NSString *> *g_sidebarCustomIcons = nil;
+BOOL g_sidebarCutoutShowOverlay = NO;
+BOOL g_sidebarCutoutAvoidBar = NO;
+BOOL g_sidebarCutoutAvoidPanel = NO;
+CGFloat g_sidebarCutoutTopOffset = 11.0;
+CGFloat g_sidebarCutoutLength = 126.0;
+CGFloat g_sidebarCutoutWidth = 37.0;
 
 BOOL g_sideDockingEnabled = YES;
 BOOL g_disableBottomBarQuickClose = NO;

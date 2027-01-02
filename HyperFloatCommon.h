@@ -54,6 +54,12 @@ extern BOOL g_sidebarIsRight;
 extern CGFloat g_sidebarYRatio;
 extern NSArray<NSString *> *g_sidebarApps;
 extern NSDictionary<NSString *, NSString *> *g_sidebarCustomIcons;
+extern BOOL g_sidebarCutoutShowOverlay;
+extern BOOL g_sidebarCutoutAvoidBar;
+extern BOOL g_sidebarCutoutAvoidPanel;
+extern CGFloat g_sidebarCutoutTopOffset;
+extern CGFloat g_sidebarCutoutLength;
+extern CGFloat g_sidebarCutoutWidth;
 
 extern BOOL g_sideDockingEnabled;
 extern BOOL g_disableBottomBarQuickClose;
@@ -192,6 +198,12 @@ static inline void HFReloadPreferences(void) {
     g_sidebarApps               = HFPrefStringArray(prefs, HF_KEY_SIDEBAR_APPS, @[]);
     id customIconsRaw           = prefs[HF_KEY_SIDEBAR_CUSTOM_ICONS];
     g_sidebarCustomIcons        = [customIconsRaw isKindOfClass:[NSDictionary class]] ? (NSDictionary *)customIconsRaw : @{};
+    g_sidebarCutoutShowOverlay  = HFPrefBool(prefs,  HF_KEY_SIDEBAR_CUTOUT_SHOW_OVERLAY, NO);
+    g_sidebarCutoutAvoidBar     = HFPrefBool(prefs,  HF_KEY_SIDEBAR_CUTOUT_AVOID_BAR,    NO);
+    g_sidebarCutoutAvoidPanel   = HFPrefBool(prefs,  HF_KEY_SIDEBAR_CUTOUT_AVOID_PANEL,  NO);
+    g_sidebarCutoutTopOffset    = HFPrefFloat(prefs, HF_KEY_SIDEBAR_CUTOUT_TOP_OFFSET,   11.0,  0.0,  120.0);
+    g_sidebarCutoutLength       = HFPrefFloat(prefs, HF_KEY_SIDEBAR_CUTOUT_LENGTH,       126.0, 40.0, 320.0);
+    g_sidebarCutoutWidth        = HFPrefFloat(prefs, HF_KEY_SIDEBAR_CUTOUT_WIDTH,        37.0,  10.0, 120.0);
 
     g_sideDockingEnabled        = HFPrefBool(prefs,  HF_KEY_SIDE_DOCKING,        YES);
     g_disableBottomBarQuickClose = HFPrefBool(prefs, HF_KEY_DISABLE_BOTTOM_BAR_QUICK_CLOSE, NO);
