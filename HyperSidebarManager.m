@@ -448,6 +448,9 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
     _iconScrollView.showsHorizontalScrollIndicator = NO;
     _iconScrollView.alwaysBounceVertical = YES;
     _iconScrollView.delaysContentTouches = NO;
+    if (@available(iOS 11.0, *)) {
+        _iconScrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    }
     [_scrollMaskContainer addSubview:_iconScrollView];
 
     [self _updateSidebarAppearance];
