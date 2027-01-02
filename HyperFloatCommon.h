@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #import <mach/mach.h>
 #include <roothide.h>
 #import "HFSettingsKeys.h"
@@ -399,13 +400,30 @@ static inline BOOL HFIsPidHosted(pid_t pid) {
 + (id)mainConfiguration;
 @end
 
+// 判断 FBSSettings / FBSSceneSettings 实例是否可安全写入：
+// iOS 17 重构了 FrontBoardServices 的 FBSSettings，不可变实例也会响应 setForeground: 等 setter，
+// 直接调用会在 -[FBSSettings _setValue:forSetting:] 内触发 SIGTRAP 导致 SpringBoard 进入安全模式。
+static inline BOOL HFIsMutableSceneSettings(id settings) {
+    if (!settings) return NO;
+    if ([settings respondsToSelector:@selector(_isMutable)]) {
+        return ((BOOL (*)(id, SEL))objc_msgSend)(settings, @selector(_isMutable));
+    }
+    Class mutSceneCls = NSClassFromString(@"FBSMutableSceneSettings");
+    if (mutSceneCls && [settings isKindOfClass:mutSceneCls]) return YES;
+    Class mutBaseCls = NSClassFromString(@"FBSMutableSettings");
+    if (mutBaseCls && [settings isKindOfClass:mutBaseCls]) return YES;
+    Class uiMutCls = NSClassFromString(@"UIMutableApplicationSceneSettings");
+    if (uiMutCls && [settings isKindOfClass:uiMutCls]) return YES;
+    return NO;
+}
+
 // 冷启动自然 FBScene 首帧兜底补全：
 // 当 App 通过 suspended 启动 + _createSceneIfNeeded 创建自然 Scene（未经过 SBMainWorkspace 全屏布局事务）时，
 // 其初始 UIMutableApplicationSceneSettings 可能存在 frame=CGRectZero、interfaceOrientation=0 或缺少 displayConfiguration，
 // 在强行 foreground=YES 唤醒首帧时会触发老旧 App（如 CocoaTop）布局计算下溢闪退。
 // 仅在字段缺失/非法时补齐合法默认值，绝不覆盖已有合法几何与横屏方向。
 static inline void HFSanitizeHostedSceneSettings(id rawSettings, NSString *sceneIdent) {
-    if (!rawSettings) return;
+    if (!rawSettings || !HFIsMutableSceneSettings(rawSettings)) return;
     UIMutableApplicationSceneSettings *settings = (UIMutableApplicationSceneSettings *)rawSettings;
     BOOL patched = NO;
 
@@ -464,6 +482,33 @@ static inline void HFSanitizeHostedSceneSettings(id rawSettings, NSString *scene
             settings.level = 1.0;
         }
     }
+}
+
+static inline void HFApplyHostedMutableSceneSettings(id mutableSettings, NSString *sceneIdent) {
+    if (!mutableSettings || !HFIsMutableSceneSettings(mutableSettings)) return;
+    HFSanitizeHostedSceneSettings(mutableSettings, sceneIdent);
+    UIMutableApplicationSceneSettings *settings = (UIMutableApplicationSceneSettings *)mutableSettings;
+    if ([settings respondsToSelector:@selector(setBackgrounded:)]) settings.backgrounded = NO;
+    if ([settings respondsToSelector:@selector(setSuspended:)]) settings.suspended = NO;
+    if ([settings respondsToSelector:@selector(setForeground:)]) settings.foreground = YES;
+    if ([settings respondsToSelector:@selector(setOccluded:)]) settings.occluded = NO;
+    if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) settings.deactivationReasons = 0;
+}
+
+static inline id HFPrepareHostedSceneSettingsForUpdate(id settings, NSString *sceneIdent) {
+    if (!settings) return nil;
+    if (HFIsMutableSceneSettings(settings)) {
+        HFApplyHostedMutableSceneSettings(settings, sceneIdent);
+        return settings;
+    }
+    if ([settings respondsToSelector:@selector(mutableCopy)]) {
+        id mutableSettings = [settings mutableCopy];
+        if (mutableSettings && HFIsMutableSceneSettings(mutableSettings)) {
+            HFApplyHostedMutableSceneSettings(mutableSettings, sceneIdent);
+            return [mutableSettings respondsToSelector:@selector(copy)] ? [mutableSettings copy] : mutableSettings;
+        }
+    }
+    return settings;
 }
 
 @interface UIMutableApplicationSceneClientSettings : NSObject

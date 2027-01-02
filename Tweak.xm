@@ -941,12 +941,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 - (void)updateSettings:(id)settings withTransitionContext:(id)context {
     NSString *ident = [self identifier];
     if (HFIsSceneIdentifierHosted(ident)) {
-        HFSanitizeHostedSceneSettings(settings, ident);
-        if ([settings respondsToSelector:@selector(setBackgrounded:)]) [settings setBackgrounded:NO];
-        if ([settings respondsToSelector:@selector(setSuspended:)]) [settings setSuspended:NO];
-        if ([settings respondsToSelector:@selector(setForeground:)]) [settings setForeground:YES];
-        if ([settings respondsToSelector:@selector(setOccluded:)]) [settings setOccluded:NO];
-        if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) [settings setDeactivationReasons:0];
+        settings = HFPrepareHostedSceneSettingsForUpdate(settings, ident);
     }
     %orig(settings, context);
 }
@@ -954,12 +949,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 - (void)updateSettings:(id)settings withTransitionContext:(id)context completion:(id)completion {
     NSString *ident = [self identifier];
     if (HFIsSceneIdentifierHosted(ident)) {
-        HFSanitizeHostedSceneSettings(settings, ident);
-        if ([settings respondsToSelector:@selector(setBackgrounded:)]) [settings setBackgrounded:NO];
-        if ([settings respondsToSelector:@selector(setSuspended:)]) [settings setSuspended:NO];
-        if ([settings respondsToSelector:@selector(setForeground:)]) [settings setForeground:YES];
-        if ([settings respondsToSelector:@selector(setOccluded:)]) [settings setOccluded:NO];
-        if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) [settings setDeactivationReasons:0];
+        settings = HFPrepareHostedSceneSettingsForUpdate(settings, ident);
     }
     %orig(settings, context, completion);
 }
@@ -969,12 +959,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
     if (HFIsSceneIdentifierHosted(ident) && block) {
         %orig(^(UIMutableApplicationSceneSettings *settings) {
             block(settings);
-            HFSanitizeHostedSceneSettings(settings, ident);
-            if ([settings respondsToSelector:@selector(setBackgrounded:)]) settings.backgrounded = NO;
-            if ([settings respondsToSelector:@selector(setSuspended:)]) settings.suspended = NO;
-            if ([settings respondsToSelector:@selector(setForeground:)]) settings.foreground = YES;
-            if ([settings respondsToSelector:@selector(setOccluded:)]) settings.occluded = NO;
-            if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) settings.deactivationReasons = 0;
+            HFApplyHostedMutableSceneSettings(settings, ident);
         });
         return;
     }
