@@ -202,6 +202,14 @@ static void HFForceCreateMainSceneForApp(SBApplication *app) {
                 if ([handle respondsToSelector:@selector(_activateSceneIfNeeded)]) {
                     ((void (*)(id, SEL))objc_msgSend)(handle, @selector(_activateSceneIfNeeded));
                 }
+                if ([handle respondsToSelector:@selector(scene)]) {
+                    FBScene *scene = ((FBScene *(*)(id, SEL))objc_msgSend)(handle, @selector(scene));
+                    if (scene && [scene respondsToSelector:@selector(updateSettingsWithBlock:)]) {
+                        [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+                            HFSanitizeHostedSceneSettings(settings, scene.identifier);
+                        }];
+                    }
+                }
             }
         }
     } @catch (__unused NSException *e) {}

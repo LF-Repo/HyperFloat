@@ -362,9 +362,81 @@ static inline BOOL HFIsPidHosted(pid_t pid) {
 @property (nonatomic, assign) BOOL suspended;
 @property (nonatomic, assign) BOOL occluded;
 @property (nonatomic, assign) NSUInteger deactivationReasons;
+- (id)displayConfiguration;
 - (void)setDisplayConfiguration:(id)config;
 - (void)setCornerRadiusConfiguration:(id)config;
 @end
+
+@interface FBDisplayManager : NSObject
++ (id)mainConfiguration;
+@end
+
+// 冷启动自然 FBScene 首帧兜底补全：
+// 当 App 通过 suspended 启动 + _createSceneIfNeeded 创建自然 Scene（未经过 SBMainWorkspace 全屏布局事务）时，
+// 其初始 UIMutableApplicationSceneSettings 可能存在 frame=CGRectZero、interfaceOrientation=0 或缺少 displayConfiguration，
+// 在强行 foreground=YES 唤醒首帧时会触发老旧 App（如 CocoaTop）布局计算下溢闪退。
+// 仅在字段缺失/非法时补齐合法默认值，绝不覆盖已有合法几何与横屏方向。
+static inline void HFSanitizeHostedSceneSettings(id rawSettings, NSString *sceneIdent) {
+    if (!rawSettings) return;
+    UIMutableApplicationSceneSettings *settings = (UIMutableApplicationSceneSettings *)rawSettings;
+    BOOL patched = NO;
+
+    if ([settings respondsToSelector:@selector(displayConfiguration)] &&
+        [settings respondsToSelector:@selector(setDisplayConfiguration:)]) {
+        id curDisplay = [settings displayConfiguration];
+        if (!curDisplay) {
+            id mainConfig = nil;
+            Class dmCls = NSClassFromString(@"FBDisplayManager");
+            if (dmCls && [dmCls respondsToSelector:@selector(mainConfiguration)]) {
+                mainConfig = [dmCls mainConfiguration];
+            }
+            if (!mainConfig && [[UIScreen mainScreen] respondsToSelector:@selector(displayConfiguration)]) {
+                mainConfig = [[UIScreen mainScreen] displayConfiguration];
+            }
+            if (mainConfig) {
+                [settings setDisplayConfiguration:mainConfig];
+                patched = YES;
+                HFLog(@"[SceneSanitize] %@ patched nil displayConfiguration", sceneIdent ?: @"unknown");
+            }
+        }
+    }
+
+    if ([settings respondsToSelector:@selector(frame)] &&
+        [settings respondsToSelector:@selector(setFrame:)]) {
+        CGRect curFrame = settings.frame;
+        BOOL invalidFrame = CGRectIsNull(curFrame) || CGRectIsInfinite(curFrame) || CGRectIsEmpty(curFrame) ||
+                            curFrame.size.width < 100.0 || curFrame.size.height < 100.0;
+        if (invalidFrame) {
+            CGRect screenBounds = [UIScreen mainScreen].bounds;
+            CGFloat shortSide = MIN(CGRectGetWidth(screenBounds), CGRectGetHeight(screenBounds));
+            CGFloat longSide  = MAX(CGRectGetWidth(screenBounds), CGRectGetHeight(screenBounds));
+            if (shortSide > 100.0 && longSide > 100.0) {
+                CGRect validFrame = CGRectMake(0.0, 0.0, shortSide, longSide);
+                settings.frame = validFrame;
+                patched = YES;
+                HFLog(@"[SceneSanitize] %@ patched invalid frame %@ -> %@",
+                      sceneIdent ?: @"unknown", NSStringFromCGRect(curFrame), NSStringFromCGRect(validFrame));
+            }
+        }
+    }
+
+    if ([settings respondsToSelector:@selector(interfaceOrientation)] &&
+        [settings respondsToSelector:@selector(setInterfaceOrientation:)]) {
+        UIInterfaceOrientation curOri = settings.interfaceOrientation;
+        if (curOri < UIInterfaceOrientationPortrait || curOri > UIInterfaceOrientationLandscapeLeft) {
+            settings.interfaceOrientation = UIInterfaceOrientationPortrait;
+            patched = YES;
+            HFLog(@"[SceneSanitize] %@ patched invalid interfaceOrientation %ld -> 1",
+                  sceneIdent ?: @"unknown", (long)curOri);
+        }
+    }
+
+    if (patched && [settings respondsToSelector:@selector(level)] && [settings respondsToSelector:@selector(setLevel:)]) {
+        if (settings.level <= 0.0) {
+            settings.level = 1.0;
+        }
+    }
+}
 
 @interface UIMutableApplicationSceneClientSettings : NSObject
 @property (nonatomic, assign) UIInterfaceOrientation interfaceOrientation;

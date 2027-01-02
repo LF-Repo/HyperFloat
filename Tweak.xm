@@ -720,7 +720,9 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 }
 
 - (void)updateSettings:(id)settings withTransitionContext:(id)context {
-    if (HFIsSceneIdentifierHosted([self identifier])) {
+    NSString *ident = [self identifier];
+    if (HFIsSceneIdentifierHosted(ident)) {
+        HFSanitizeHostedSceneSettings(settings, ident);
         if ([settings respondsToSelector:@selector(setBackgrounded:)]) [settings setBackgrounded:NO];
         if ([settings respondsToSelector:@selector(setSuspended:)]) [settings setSuspended:NO];
         if ([settings respondsToSelector:@selector(setForeground:)]) [settings setForeground:YES];
@@ -731,7 +733,9 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 }
 
 - (void)updateSettings:(id)settings withTransitionContext:(id)context completion:(id)completion {
-    if (HFIsSceneIdentifierHosted([self identifier])) {
+    NSString *ident = [self identifier];
+    if (HFIsSceneIdentifierHosted(ident)) {
+        HFSanitizeHostedSceneSettings(settings, ident);
         if ([settings respondsToSelector:@selector(setBackgrounded:)]) [settings setBackgrounded:NO];
         if ([settings respondsToSelector:@selector(setSuspended:)]) [settings setSuspended:NO];
         if ([settings respondsToSelector:@selector(setForeground:)]) [settings setForeground:YES];
@@ -742,9 +746,11 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 }
 
 - (void)updateSettingsWithBlock:(void (^)(UIMutableApplicationSceneSettings *settings))block {
-    if (HFIsSceneIdentifierHosted([self identifier]) && block) {
+    NSString *ident = [self identifier];
+    if (HFIsSceneIdentifierHosted(ident) && block) {
         %orig(^(UIMutableApplicationSceneSettings *settings) {
             block(settings);
+            HFSanitizeHostedSceneSettings(settings, ident);
             if ([settings respondsToSelector:@selector(setBackgrounded:)]) settings.backgrounded = NO;
             if ([settings respondsToSelector:@selector(setSuspended:)]) settings.suspended = NO;
             if ([settings respondsToSelector:@selector(setForeground:)]) settings.foreground = YES;

@@ -1421,6 +1421,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     @try {
         if ([scene respondsToSelector:@selector(updateSettingsWithBlock:)]) {
             [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+                HFSanitizeHostedSceneSettings(settings, scene.identifier);
                 if ([settings respondsToSelector:@selector(setForeground:)]) {
                     settings.foreground = YES;
                 }
@@ -1841,6 +1842,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     HFLog(@"setupHostedScene: %@ (isCustom=%d, maxAttempts=%ld)", self.sceneID, isCustom, (long)maxAttempts);
 
     [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+        HFSanitizeHostedSceneSettings(settings, scene.identifier);
         if ([settings respondsToSelector:@selector(setForeground:)]) settings.foreground = YES;
         if ([settings respondsToSelector:@selector(setOccluded:)]) settings.occluded = NO;
         if ([settings respondsToSelector:@selector(setDeactivationReasons:)]) settings.deactivationReasons = 0;
@@ -2096,13 +2098,16 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         } @catch (NSException *e) {
             HFLog(@"RBSAssertion exception: %@", e);
         }
-        kill(pid, SIGCONT);
     }
 
-    // 优先获取自然 FBScene（修复大部分 App 无法显示的核心思路）
+    // 优先获取自然 FBScene（修复大部分 App 无法显示的核心思路）：
+    // 先将合法几何与前台 settings 写入 FBScene，再发送 SIGCONT 唤醒进程，避免冷启动首帧抢跑读到空 frame/orientation
     FBScene *existing = [self findExistingSceneForBundleID:bundleID application:app];
     if (existing) {
         [self setupHostedScene:existing isCustom:NO maxAttempts:10];
+        if (pid > 0 && g_forceForegroundEnabled) {
+            kill(pid, SIGCONT);
+        }
         return;
     }
 
@@ -2124,7 +2129,14 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     FBScene *retryExisting = [self findExistingSceneForBundleID:bundleID application:app];
     if (retryExisting) {
         [self setupHostedScene:retryExisting isCustom:NO maxAttempts:10];
+        if (pid > 0 && g_forceForegroundEnabled) {
+            kill(pid, SIGCONT);
+        }
         return;
+    }
+
+    if (pid > 0 && g_forceForegroundEnabled) {
+        kill(pid, SIGCONT);
     }
 
     // 异步持续轮询等待进程与自然 Scene 出现（最长 3 秒），期间展示图标占位
