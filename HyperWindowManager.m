@@ -8,6 +8,7 @@
     NSMutableArray<HyperFloatingWindow *> *_windows;
     BOOL _didPrewarmBlur;
     UIInterfaceOrientation _currentOrientation;
+    BOOL _sidebarStaggerToggle;
 }
 
 + (instancetype)sharedManager {
@@ -60,21 +61,65 @@
     return nil;
 }
 
-- (void)_evictOldestIfNeeded {
+- (void)_persistActiveWindowsState {
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
+    for (HyperFloatingWindow *w in _windows) {
+        if (!w || w.isHidden || w.hyperVC.currentState == HyperFloatingStateHidden) continue;
+        NSString *bid = w.hyperVC.hostedBundleID;
+        if (!bid.length) continue;
+        NSString *name = bid;
+        Class appCtrlCls = NSClassFromString(@"SBApplicationController");
+        if (appCtrlCls && [appCtrlCls respondsToSelector:@selector(sharedInstance)]) {
+            id ctrl = [appCtrlCls performSelector:@selector(sharedInstance)];
+            if (ctrl && [ctrl respondsToSelector:@selector(applicationWithBundleIdentifier:)]) {
+                id app = [ctrl performSelector:@selector(applicationWithBundleIdentifier:) withObject:bid];
+                if (app && [app respondsToSelector:@selector(displayName)]) {
+                    NSString *dn = [app performSelector:@selector(displayName)];
+                    if ([dn isKindOfClass:[NSString class]] && dn.length > 0) name = dn;
+                }
+            }
+        }
+        [items addObject:@{@"bundleID": bid, @"name": name}];
+    }
+    NSString *path = HFActiveWindowsStatePath();
+    if (path.length) {
+        NSString *dir = [path stringByDeletingLastPathComponent];
+        if (dir.length) {
+            [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        }
+        [items writeToFile:path atomically:YES];
+    }
+}
+
+- (void)_evictOldestIfNeededAnimated:(BOOL)animated {
     NSInteger limit = g_singleWindowMode ? 1 : MAX(1, g_maxWindows);
     while ((NSInteger)_windows.count >= limit) {
         HyperFloatingWindow *oldest = _windows.firstObject;
         if (!oldest) break;
-        [self removeWindow:oldest];
+        if (animated && !oldest.isHidden && oldest.hyperVC.currentState != HyperFloatingStateHidden) {
+            [_windows removeObject:oldest];
+            [self _refreshWindowLevels];
+            [oldest.hyperVC dismissWithShrinkAnimation];
+        } else {
+            [self removeWindow:oldest];
+        }
     }
 }
 
-- (HyperFloatingWindow *)_createNewWindow {
-    [self _evictOldestIfNeeded];
+- (void)_evictOldestIfNeeded {
+    [self _evictOldestIfNeededAnimated:NO];
+}
+
+- (HyperFloatingWindow *)_createNewWindowEvictAnimated:(BOOL)evictAnimated {
+    [self _evictOldestIfNeededAnimated:evictAnimated];
     HyperFloatingWindow *window = [[HyperFloatingWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     [_windows addObject:window];
     [self _refreshWindowLevels];
     return window;
+}
+
+- (HyperFloatingWindow *)_createNewWindow {
+    return [self _createNewWindowEvictAnimated:NO];
 }
 
 - (void)_refreshWindowLevels {
@@ -296,6 +341,152 @@
     return window;
 }
 
+- (HyperFloatingWindow *)showSidebarWindowForApp:(id)app
+                                    fromIconRect:(CGRect)iconRect
+                                      customIcon:(UIImage *)customIcon
+                                      dropCenter:(CGPoint)dropCenter
+                                   useDropCenter:(BOOL)useDropCenter {
+    NSString *bid = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
+    if (!bid.length) return nil;
+
+    // 重复点击已开启的小窗 App：不重复创建，直接置顶聚焦（若处于迷你/贴边态则展开）
+    HyperFloatingWindow *existing = [self windowForBundleID:bid];
+    if (existing) {
+        [existing ensureBoundToMainScene];
+        existing.hidden = NO;
+        existing.alpha = 1.0;
+        if (existing.hyperVC.currentState != HyperFloatingStateExpanded) {
+            [existing.hyperVC switchToState:HyperFloatingStateExpanded animated:YES];
+        }
+        [self bringWindowToFront:existing];
+        [self _persistActiveWindowsState];
+        return existing;
+    }
+
+    // 达到最大小窗上限时，同步以缩小淡出动画优雅关闭最旧小窗
+    NSInteger activeBefore = 0;
+    for (HyperFloatingWindow *w in _windows) {
+        if (!w.isHidden && w.hyperVC.currentState != HyperFloatingStateHidden) activeBefore++;
+    }
+    NSInteger limit = g_singleWindowMode ? 1 : MAX(1, g_maxWindows);
+    NSInteger remainingAfterEvict = MIN(activeBefore, MAX(0, limit - 1));
+
+    HyperFloatingWindow *window = [self _createNewWindowEvictAnimated:YES];
+    if (g_hfActiveOrientation != UIInterfaceOrientationPortrait) {
+        [window applyInterfaceOrientation:g_hfActiveOrientation duration:0.0 force:YES];
+    }
+    [window ensureBoundToMainScene];
+    window.hidden = NO;
+    window.alpha = 1.0;
+
+    g_floatingShowTimestamps[bid] = @(CACurrentMediaTime());
+
+    HyperFloatingViewController *vc = window.hyperVC;
+    [vc hostApplication:app];
+
+    CGRect bounds = (window.bounds.size.width > 0.0 && window.bounds.size.height > 0.0) ? window.bounds : [UIScreen mainScreen].bounds;
+    CGFloat screenW = bounds.size.width;
+    CGFloat screenH = bounds.size.height;
+    BOOL isViewportLandscape = (screenW > screenH);
+    CGFloat topSafe = isViewportLandscape ? 12.0 : 54.0;
+    CGFloat bottomSafe = isViewportLandscape ? 12.0 : 45.0;
+    CGRect logical = [vc hyperLogicalScreenBounds];
+    CGFloat portraitAspect = (logical.size.width > 0.0) ? (logical.size.height / logical.size.width) : 2.16;
+
+    CGFloat expW, expH;
+    if ([vc isHostedSceneLandscape]) {
+        expW = isViewportLandscape ? MIN(screenW * 0.52, 420.0) : (screenW * 0.86);
+        expH = MIN(expW / portraitAspect, screenH - topSafe - bottomSafe);
+    } else if (isViewportLandscape) {
+        expH = MIN(screenH - topSafe - bottomSafe, 320.0);
+        expW = expH / portraitAspect;
+    } else {
+        expW = screenW * 0.70;
+        expH = MIN(expW * portraitAspect, screenH - topSafe - bottomSafe);
+    }
+
+    CGFloat targetX, targetY;
+    if (useDropCenter) {
+        targetX = dropCenter.x - expW * 0.5;
+        targetY = dropCenter.y - expH * 0.5;
+    } else {
+        CGFloat centerX = (screenW - expW) * 0.5;
+        CGFloat baseY = MAX(topSafe + 10.0, topSafe + (screenH - topSafe - bottomSafe - expH) * 0.24);
+        if (remainingAfterEvict <= 0) {
+            targetX = centerX;
+            targetY = baseY;
+            _sidebarStaggerToggle = YES; // 下一个错开到右上
+        } else {
+            CGFloat offsetX = MIN(34.0, MAX(16.0, (screenW - expW) * 0.30));
+            CGFloat offsetY = 24.0;
+            if (_sidebarStaggerToggle) {
+                targetX = centerX + offsetX;
+                targetY = baseY - offsetY;
+            } else {
+                targetX = centerX - offsetX;
+                targetY = baseY + offsetY;
+            }
+            _sidebarStaggerToggle = !_sidebarStaggerToggle;
+        }
+    }
+    targetX = MAX(10.0, MIN(targetX, screenW - expW - 10.0));
+    targetY = MAX(topSafe + 4.0, MIN(targetY, screenH - expH - bottomSafe - 4.0));
+    CGRect expFrame = CGRectMake(targetX, targetY, expW, expH);
+    vc.expandedFrame = expFrame;
+
+    // 统一复用深浅色自适应「半透明背景 + 居中图标」过渡：
+    // - 仅点击侧边栏图标时（!useDropCenter）从图标精确位置飞出展开；
+    // - 长按拖拽松手时（useDropCenter）直接原地承接预览卡片，不触发飞出动画、不二次跳变
+    if (customIcon) {
+        vc.appIconView.image = customIcon;
+    }
+    [UIView performWithoutAnimation:^{
+        vc.windowWrapperView.transform = CGAffineTransformIdentity;
+        if (useDropCenter && !CGRectIsEmpty(iconRect)) {
+            vc.windowWrapperView.frame = iconRect;
+            vc.windowWrapperView.alpha = 1.0;
+            vc.containerBlurView.layer.cornerRadius = g_cornerRadius;
+            vc.shellOutlineView.layer.cornerRadius = g_cornerRadius;
+            CGFloat iconSize = 68.0;
+            vc.appIconView.frame = CGRectMake((iconRect.size.width - iconSize) * 0.5,
+                                              (iconRect.size.height - iconSize) * 0.5,
+                                              iconSize, iconSize);
+            vc.appIconView.layer.cornerRadius = iconSize * 0.22;
+            vc.appIconView.alpha = (vc.hostedView == nil) ? 1.0 : 0.0;
+        } else if (!CGRectIsEmpty(iconRect)) {
+            CGFloat startW = MAX(68.0, iconRect.size.width * 1.55);
+            CGFloat startH = startW * 1.28;
+            CGRect startRect = CGRectMake(CGRectGetMidX(iconRect) - startW * 0.5,
+                                          CGRectGetMidY(iconRect) - startH * 0.5,
+                                          startW, startH);
+            vc.windowWrapperView.frame = startRect;
+            vc.windowWrapperView.alpha = 0.96;
+            vc.containerBlurView.layer.cornerRadius = 22.0;
+            vc.shellOutlineView.layer.cornerRadius = 22.0;
+            CGFloat startIcon = MIN(48.0, startW - 16.0);
+            vc.appIconView.frame = CGRectMake((startW - startIcon) * 0.5,
+                                              (startH - startIcon) * 0.5,
+                                              startIcon, startIcon);
+            vc.appIconView.layer.cornerRadius = startIcon * 0.22;
+            vc.appIconView.alpha = (vc.hostedView == nil) ? 1.0 : 0.0;
+        } else {
+            vc.windowWrapperView.frame = CGRectMake(CGRectGetMidX(expFrame) - 24.0,
+                                                    CGRectGetMidY(expFrame) - 24.0,
+                                                    48.0, 48.0);
+            vc.windowWrapperView.alpha = 0.0;
+            vc.appIconView.frame = CGRectMake(4.0, 4.0, 40.0, 40.0);
+            vc.appIconView.layer.cornerRadius = 40.0 * 0.22;
+            vc.appIconView.alpha = (vc.hostedView == nil) ? 1.0 : 0.0;
+        }
+        [vc.windowWrapperView layoutIfNeeded];
+    }];
+
+    [vc switchToState:HyperFloatingStateExpanded animated:YES];
+    [self bringWindowToFront:window];
+    [self _persistActiveWindowsState];
+    return window;
+}
+
 - (HyperFloatingWindow *)showBlankTestWindow {
     // 若已有空白测试窗则直接复用
     for (HyperFloatingWindow *w in _windows) {
@@ -327,6 +518,7 @@
     [_windows removeObject:window];
     [self _refreshWindowLevels];
     [self _syncActiveCameraGrant];
+    [self _persistActiveWindowsState];
 }
 
 - (void)bringWindowToFront:(HyperFloatingWindow *)window {
@@ -342,6 +534,7 @@
         [w.hyperVC setWindowFocusedForAssertions:isTopExpanded];
     }
     [self _syncActiveCameraGrant];
+    [self _persistActiveWindowsState];
 }
 
 - (CGFloat)resolveDockedYForWindow:(HyperFloatingWindow *)targetWindow proposedCenterY:(CGFloat)proposedY {

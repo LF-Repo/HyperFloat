@@ -40,6 +40,20 @@ extern BOOL g_keepWindowInNC;
 extern BOOL g_keepWindowInCC;
 extern BOOL g_freeResizeEnabled;
 extern BOOL g_keyboardInWindowEnabled;
+extern BOOL g_newSwipeUpCloseAnim;
+extern NSInteger g_sidebarAppearanceMode;    // 0=自动, 1=浅色, 2=深色
+extern NSInteger g_windowMaskAppearanceMode; // 0=自动, 1=浅色, 2=深色
+
+extern BOOL g_sidebarEnabled;
+extern BOOL g_sidebarLockPosition;
+extern CGFloat g_sidebarBarLength;
+extern CGFloat g_sidebarBarAlpha;
+extern CGFloat g_sidebarEdgeInset;
+extern CGFloat g_sidebarVisibleCount;
+extern BOOL g_sidebarIsRight;
+extern CGFloat g_sidebarYRatio;
+extern NSArray<NSString *> *g_sidebarApps;
+extern NSDictionary<NSString *, NSString *> *g_sidebarCustomIcons;
 
 extern BOOL g_sideDockingEnabled;
 extern BOOL g_disableBottomBarQuickClose;
@@ -78,6 +92,25 @@ static NSString *const kHFOpenTestWindowNotification = HF_OPEN_TEST_WIN_NOTIFICA
 
 static inline NSString *HFPreferencesPath(void) {
     return jbroot(@"/var/mobile/Library/Preferences/com.lf.hyperfloat.plist");
+}
+
+static inline NSString *HFActiveWindowsStatePath(void) {
+    return jbroot(@"/var/mobile/Library/Preferences/com.lf.hyperfloat.active_windows.plist");
+}
+
+static inline NSString *HFSidebarCustomIconsDirectoryPath(void) {
+    return jbroot(@"/var/mobile/Library/Preferences/HyperFloatSidebarIcons");
+}
+
+// 统一的浮窗/拖拽过渡半透明毛玻璃材质（支持 自动 / 浅色 / 深色）
+static inline UIBlurEffect *HFAdaptiveFloatingBlurEffect(void) {
+    if (g_windowMaskAppearanceMode == 1) {
+        return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialLight];
+    }
+    if (g_windowMaskAppearanceMode == 2) {
+        return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+    }
+    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
 }
 
 static inline NSString *HFLogDirectoryPath(void) {
@@ -144,6 +177,21 @@ static inline void HFReloadPreferences(void) {
     g_keepWindowInCC            = HFPrefBool(prefs,  HF_KEY_KEEP_IN_CC,          YES);
     g_freeResizeEnabled         = HFPrefBool(prefs,  HF_KEY_FREE_RESIZE,         YES);
     g_keyboardInWindowEnabled   = HFPrefBool(prefs,  HF_KEY_KEYBOARD_IN_WINDOW,  NO);
+    g_newSwipeUpCloseAnim       = HFPrefBool(prefs,  HF_KEY_NEW_SWIPE_UP_CLOSE_ANIM, YES);
+    g_sidebarAppearanceMode     = HFPrefInt(prefs,   HF_KEY_SIDEBAR_APPEARANCE_MODE, 0, 0, 2);
+    g_windowMaskAppearanceMode  = HFPrefInt(prefs,   HF_KEY_WINDOW_MASK_APPEARANCE_MODE, 0, 0, 2);
+
+    g_sidebarEnabled            = HFPrefBool(prefs,  HF_KEY_SIDEBAR_ENABLED,       YES);
+    g_sidebarLockPosition       = HFPrefBool(prefs,  HF_KEY_SIDEBAR_LOCK_POSITION, NO);
+    g_sidebarBarLength          = HFPrefFloat(prefs, HF_KEY_SIDEBAR_BAR_LENGTH,    96.0, 40.0, 320.0);
+    g_sidebarBarAlpha           = HFPrefFloat(prefs, HF_KEY_SIDEBAR_BAR_ALPHA,     0.22, 0.0,  1.0);
+    g_sidebarEdgeInset          = HFPrefFloat(prefs, HF_KEY_SIDEBAR_EDGE_INSET,    2.0,  0.0,  16.0);
+    g_sidebarVisibleCount       = HFPrefFloat(prefs, HF_KEY_SIDEBAR_VISIBLE_COUNT, 6.5,  2.0,  12.0);
+    g_sidebarIsRight            = HFPrefBool(prefs,  HF_KEY_SIDEBAR_IS_RIGHT,      NO);
+    g_sidebarYRatio             = HFPrefFloat(prefs, HF_KEY_SIDEBAR_Y_RATIO,       0.26, 0.10, 0.85);
+    g_sidebarApps               = HFPrefStringArray(prefs, HF_KEY_SIDEBAR_APPS, @[]);
+    id customIconsRaw           = prefs[HF_KEY_SIDEBAR_CUSTOM_ICONS];
+    g_sidebarCustomIcons        = [customIconsRaw isKindOfClass:[NSDictionary class]] ? (NSDictionary *)customIconsRaw : @{};
 
     g_sideDockingEnabled        = HFPrefBool(prefs,  HF_KEY_SIDE_DOCKING,        YES);
     g_disableBottomBarQuickClose = HFPrefBool(prefs, HF_KEY_DISABLE_BOTTOM_BAR_QUICK_CLOSE, NO);

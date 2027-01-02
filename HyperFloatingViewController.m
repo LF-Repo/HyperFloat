@@ -332,9 +332,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
 - (void)_applyAppearancePreferences {
     if (g_blurBackgroundEnabled) {
-        if (!self.containerBlurView.effect) {
-            self.containerBlurView.effect = [UIBlurEffect effectWithStyle:(UIBlurEffectStyle)18];
-        }
+        self.containerBlurView.effect = HFAdaptiveFloatingBlurEffect();
         self.containerBlurView.backgroundColor = [UIColor clearColor];
     } else {
         self.containerBlurView.effect = nil;
@@ -1072,8 +1070,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     _shellOutlineView.alpha = 0.0;
     [_windowWrapperView addSubview:_shellOutlineView];
 
-    // 毛玻璃悬浮容器（UIBlurEffectStyleSystemUltraThinMaterial = 18）
-    UIBlurEffect *blur = g_blurBackgroundEnabled ? [UIBlurEffect effectWithStyle:(UIBlurEffectStyle)18] : nil;
+    // 统一深浅色自适应半透明毛玻璃容器（浅色半透明白底 / 深色半透明灰黑底）
+    UIBlurEffect *blur = g_blurBackgroundEnabled ? HFAdaptiveFloatingBlurEffect() : nil;
     _containerBlurView = [[UIVisualEffectView alloc] initWithEffect:blur];
     if (!g_blurBackgroundEnabled) {
         _containerBlurView.backgroundColor = [UIColor systemBackgroundColor];
@@ -3793,22 +3791,46 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             self.windowWrapperView.frame = visualFrame;
 
             CGPoint startCenter = self.windowWrapperView.center;
-            CGFloat flyDist = MAX(320.0, MIN(fabs(velocity.y) * 0.28, 560.0));
-            CGPoint endCenter = CGPointMake(startCenter.x, startCenter.y - flyDist);
+            if (g_newSwipeUpCloseAnim) {
+                // 新版小窗上滑关闭动画（HyperOS 风格：惯性上移 + 快速缩小至 ~0.46x + 柔和淡出）
+                CGFloat flyDist = MAX(130.0, MIN(fabs(velocity.y) * 0.16, 230.0));
+                CGPoint endCenter = CGPointMake(startCenter.x + translation.x * 0.12, startCenter.y - flyDist);
+                __weak typeof(self) weakSelf = self;
+                [UIView animateWithDuration:0.19
+                                      delay:0.0
+                                    options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState)
+                                 animations:^{
+                    weakSelf.windowWrapperView.center = endCenter;
+                    weakSelf.windowWrapperView.transform = CGAffineTransformMakeScale(0.46, 0.46);
+                    weakSelf.windowWrapperView.alpha = 0.0;
+                    weakSelf.bottomHandleBar.transform = CGAffineTransformMakeScale(0.35, 1.0);
+                    weakSelf.bottomHandleBar.alpha = 0.0;
+                    weakSelf.bottomLeftArcView.alpha = 0.0;
+                    weakSelf.bottomRightArcView.alpha = 0.0;
+                } completion:^(BOOL finished) {
+                    (void)finished;
+                    [weakSelf switchToState:HyperFloatingStateHidden animated:NO];
+                    weakSelf.windowWrapperView.transform = CGAffineTransformIdentity;
+                }];
+            } else {
+                CGFloat flyDist = MAX(320.0, MIN(fabs(velocity.y) * 0.28, 560.0));
+                CGPoint endCenter = CGPointMake(startCenter.x, startCenter.y - flyDist);
 
-            __weak typeof(self) weakSelf = self;
-            [UIView animateWithDuration:0.26
-                                  delay:0.0
-                                options:UIViewAnimationOptionCurveEaseOut
-                             animations:^{
-                weakSelf.windowWrapperView.center = endCenter;
-                weakSelf.windowWrapperView.transform = CGAffineTransformMakeScale(0.58, 0.58);
-                weakSelf.windowWrapperView.alpha = 0.0;
-                weakSelf.bottomHandleBar.transform = CGAffineTransformMakeScale(0.35, 1.0);
-            } completion:^(BOOL finished) {
-                [weakSelf switchToState:HyperFloatingStateHidden animated:NO];
-                weakSelf.windowWrapperView.transform = CGAffineTransformIdentity;
-            }];
+                __weak typeof(self) weakSelf = self;
+                [UIView animateWithDuration:0.26
+                                      delay:0.0
+                                    options:UIViewAnimationOptionCurveEaseOut
+                                 animations:^{
+                    weakSelf.windowWrapperView.center = endCenter;
+                    weakSelf.windowWrapperView.transform = CGAffineTransformMakeScale(0.58, 0.58);
+                    weakSelf.windowWrapperView.alpha = 0.0;
+                    weakSelf.bottomHandleBar.transform = CGAffineTransformMakeScale(0.35, 1.0);
+                } completion:^(BOOL finished) {
+                    (void)finished;
+                    [weakSelf switchToState:HyperFloatingStateHidden animated:NO];
+                    weakSelf.windowWrapperView.transform = CGAffineTransformIdentity;
+                }];
+            }
             return;
         }
         // 慢拖挂起 -> 弹性变成迷你小窗并就近贴靠左右边缘（保持就近 Y 高度），白边保留 4 秒

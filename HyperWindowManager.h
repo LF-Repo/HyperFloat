@@ -15,6 +15,11 @@
 - (HyperFloatingWindow *)showMiniWindowForApp:(id)app;
 - (HyperFloatingWindow *)showMaxWindowForApp:(id)app;
 - (HyperFloatingWindow *)showWindowForApp:(id)app maxWindow:(BOOL)maxWindow fromRect:(CGRect)fromRect;
+- (HyperFloatingWindow *)showSidebarWindowForApp:(id)app
+                                    fromIconRect:(CGRect)iconRect
+                                      customIcon:(UIImage *)customIcon
+                                      dropCenter:(CGPoint)dropCenter
+                                   useDropCenter:(BOOL)useDropCenter;
 - (HyperFloatingWindow *)showBlankTestWindow;
 
 - (void)removeWindow:(HyperFloatingWindow *)window;

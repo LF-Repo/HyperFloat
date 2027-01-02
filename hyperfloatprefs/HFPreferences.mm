@@ -15,6 +15,14 @@ NSString *HFBundleLogFilePath(void) {
     return [HFBundleLogDirectoryPath() stringByAppendingPathComponent:@"hyperfloat.log"];
 }
 
+NSString *HFBundleActiveWindowsStatePath(void) {
+    return jbroot(@"/var/mobile/Library/Preferences/com.lf.hyperfloat.active_windows.plist");
+}
+
+NSString *HFBundleSidebarIconsDirectoryPath(void) {
+    return jbroot(@"/var/mobile/Library/Preferences/HyperFloatSidebarIcons");
+}
+
 NSDictionary *HFBundleDefaultPreferences(void) {
     return @{
         HF_KEY_SINGLE_WINDOW_MODE:   @NO,
@@ -38,6 +46,20 @@ NSDictionary *HFBundleDefaultPreferences(void) {
         HF_KEY_KEEP_IN_CC:           @YES,
         HF_KEY_FREE_RESIZE:          @YES,
         HF_KEY_KEYBOARD_IN_WINDOW:   @NO,
+        HF_KEY_NEW_SWIPE_UP_CLOSE_ANIM: @YES,
+        HF_KEY_SIDEBAR_APPEARANCE_MODE: @0,
+        HF_KEY_WINDOW_MASK_APPEARANCE_MODE: @0,
+
+        HF_KEY_SIDEBAR_ENABLED:      @YES,
+        HF_KEY_SIDEBAR_LOCK_POSITION: @NO,
+        HF_KEY_SIDEBAR_BAR_LENGTH:   @96.0,
+        HF_KEY_SIDEBAR_BAR_ALPHA:    @0.22,
+        HF_KEY_SIDEBAR_EDGE_INSET:   @2.0,
+        HF_KEY_SIDEBAR_VISIBLE_COUNT: @6.5,
+        HF_KEY_SIDEBAR_IS_RIGHT:     @NO,
+        HF_KEY_SIDEBAR_Y_RATIO:      @0.26,
+        HF_KEY_SIDEBAR_APPS:         @[],
+        HF_KEY_SIDEBAR_CUSTOM_ICONS: @{},
 
         HF_KEY_SIDE_DOCKING:         @YES,
         HF_KEY_DISABLE_BOTTOM_BAR_QUICK_CLOSE: @NO,

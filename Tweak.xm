@@ -5,6 +5,7 @@
 #import "HyperFloatingWindow.h"
 #import "HyperFloatingViewController.h"
 #import "HyperWindowManager.h"
+#import "HyperSidebarManager.h"
 #import "POCameraGrantState.h"
 #import "HyperFloatNotificationFeatures.h"
 
@@ -42,6 +43,20 @@ BOOL g_keepWindowInNC = YES;
 BOOL g_keepWindowInCC = YES;
 BOOL g_freeResizeEnabled = YES;
 BOOL g_keyboardInWindowEnabled = NO;
+BOOL g_newSwipeUpCloseAnim = YES;
+NSInteger g_sidebarAppearanceMode = 0;
+NSInteger g_windowMaskAppearanceMode = 0;
+
+BOOL g_sidebarEnabled = YES;
+BOOL g_sidebarLockPosition = NO;
+CGFloat g_sidebarBarLength = 96.0;
+CGFloat g_sidebarBarAlpha = 0.22;
+CGFloat g_sidebarEdgeInset = 2.0;
+CGFloat g_sidebarVisibleCount = 6.5;
+BOOL g_sidebarIsRight = NO;
+CGFloat g_sidebarYRatio = 0.26;
+NSArray<NSString *> *g_sidebarApps = nil;
+NSDictionary<NSString *, NSString *> *g_sidebarCustomIcons = nil;
 
 BOOL g_sideDockingEnabled = YES;
 BOOL g_disableBottomBarQuickClose = NO;
@@ -140,6 +155,7 @@ static void HFApplyOrientationToWindows(UIInterfaceOrientation orientation, NSTi
         }
         g_hfActiveOrientation = orientation;
         [[HyperWindowManager sharedManager] applyInterfaceOrientation:orientation duration:duration force:force];
+        [[HyperSidebarManager sharedManager] applyInterfaceOrientation:orientation duration:duration force:force];
     };
     if ([NSThread isMainThread]) {
         applyBlock();
@@ -190,6 +206,7 @@ static void HFPrefsChangedCallback(CFNotificationCenterRef center, void *observe
         if (!g_cameraBackgroundEnabled) {
             POSetCameraForegroundGrantBundleIdentifier(nil);
         }
+        [[HyperSidebarManager sharedManager] reloadFromPreferences];
         [[NSNotificationCenter defaultCenter] postNotificationName:kHFPrefsReloadedNotification object:nil];
     });
 }
@@ -389,6 +406,7 @@ static BOOL g_hfScreenBlanked = NO;
 static void HFHideAllForScreenOffOrLock(void) {
     void (^hideBlock)(void) = ^{
         [[HyperWindowManager sharedManager] hideAllForLockScreen];
+        [[HyperSidebarManager sharedManager] hideForLockScreen];
     };
     if ([NSThread isMainThread]) {
         hideBlock();
@@ -419,9 +437,26 @@ static void HFHideAllForControlCenter(BOOL animated) {
     }
 }
 
+static void HFHideSidebarForNotificationCenter(BOOL animated) {
+    void (^block)(void) = ^{
+        [[HyperSidebarManager sharedManager] hideForNotificationCenterAnimated:animated];
+    };
+    if ([NSThread isMainThread]) block();
+    else dispatch_async(dispatch_get_main_queue(), block);
+}
+
+static void HFHideSidebarForControlCenter(BOOL animated) {
+    void (^block)(void) = ^{
+        [[HyperSidebarManager sharedManager] hideForControlCenterAnimated:animated];
+    };
+    if ([NSThread isMainThread]) block();
+    else dispatch_async(dispatch_get_main_queue(), block);
+}
+
 static void HFRestoreAllAfterControlCenter(BOOL animated) {
     void (^restoreBlock)(void) = ^{
         [[HyperWindowManager sharedManager] restoreAllAfterControlCenterAnimated:animated];
+        [[HyperSidebarManager sharedManager] restoreAfterControlCenterAnimated:animated];
     };
     if ([NSThread isMainThread]) {
         restoreBlock();
@@ -483,6 +518,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
             return;
         }
         [[HyperWindowManager sharedManager] restoreAllAfterUnlock];
+        [[HyperSidebarManager sharedManager] restoreAfterUnlock];
         [[HyperWindowManager sharedManager] restoreAllAfterNotificationCenterAnimated:YES];
         [[HyperWindowManager sharedManager] refreshVisibleScenesAfterCoverSheetDismiss];
     };
@@ -518,8 +554,11 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
         // 仅在真正息屏或密码锁屏时才隐藏小窗，亮屏下拉通知中心保持正常显示
         if (HFIsScreenOffOrDimmed() || HFIsDevicePasscodeLocked(self)) {
             HFHideAllForScreenOffOrLock();
-        } else if (!g_keepWindowInNC) {
-            HFHideAllForNotificationCenter(YES);
+        } else {
+            HFHideSidebarForNotificationCenter(YES);
+            if (!g_keepWindowInNC) {
+                HFHideAllForNotificationCenter(YES);
+            }
         }
     } else {
         HFTryRestoreAfterUnlockIfCoverSheetDismissed();
@@ -532,6 +571,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 
 - (void)_notifyDelegateWillPresent {
     %orig;
+    HFHideSidebarForNotificationCenter(YES);
     if (!g_keepWindowInNC) {
         HFHideAllForNotificationCenter(YES);
     }
@@ -544,6 +584,7 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 
 - (void)setCoverSheetPresented:(BOOL)presented animated:(BOOL)animated options:(unsigned long long)options withCompletion:(void (^)(void))completion {
     if (presented) {
+        HFHideSidebarForNotificationCenter(animated);
         if (!g_keepWindowInNC) {
             HFHideAllForNotificationCenter(animated);
         }
@@ -563,12 +604,14 @@ static void HFTryRestoreAfterUnlockIfCoverSheetDismissed(void) {
 
 - (void)_willPresent {
     %orig;
+    HFHideSidebarForControlCenter(YES);
     if (!g_keepWindowInCC) {
         HFHideAllForControlCenter(YES);
     }
 }
 
 - (void)presentAnimated:(BOOL)animated completion:(id)completion {
+    HFHideSidebarForControlCenter(animated);
     if (!g_keepWindowInCC) {
         HFHideAllForControlCenter(animated);
     }
@@ -1248,6 +1291,7 @@ static const void *kHFContextMenuPatchedKey = &kHFContextMenuPatchedKey;
             g_hfScreenBlanked = (state != 0);
             if (g_hfScreenBlanked) {
                 [[HyperWindowManager sharedManager] hideAllForLockScreen];
+                [[HyperSidebarManager sharedManager] hideForLockScreen];
             }
         }) == NOTIFY_STATUS_OK) {
             uint64_t initState = 0;
@@ -1271,6 +1315,7 @@ static const void *kHFContextMenuPatchedKey = &kHFContextMenuPatchedKey;
         dispatch_async(dispatch_get_main_queue(), ^{
             HFStartOrientationObserver();
             HFApplyOrientationToWindows(g_hfActiveOrientation, 0.0, YES);
+            [[HyperSidebarManager sharedManager] startIfNeeded];
         });
     } else {
         %init(AppHooks);

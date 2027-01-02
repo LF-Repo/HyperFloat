@@ -36,6 +36,21 @@
 #define HF_KEY_KEEP_IN_CC               @"HFKeepWindowInCC"
 #define HF_KEY_FREE_RESIZE              @"HFFreeResizeEnabled"
 #define HF_KEY_KEYBOARD_IN_WINDOW       @"keyboardInWindowEnabled"
+#define HF_KEY_NEW_SWIPE_UP_CLOSE_ANIM  @"HFNewSwipeUpCloseAnim"
+#define HF_KEY_SIDEBAR_APPEARANCE_MODE  @"HFSidebarAppearanceMode"
+#define HF_KEY_WINDOW_MASK_APPEARANCE_MODE @"HFWindowMaskAppearanceMode"
+
+// ── 侧边栏呼出小窗 ──
+#define HF_KEY_SIDEBAR_ENABLED          @"HFSidebarEnabled"
+#define HF_KEY_SIDEBAR_LOCK_POSITION    @"HFSidebarLockPosition"
+#define HF_KEY_SIDEBAR_BAR_LENGTH       @"HFSidebarBarLength"
+#define HF_KEY_SIDEBAR_BAR_ALPHA        @"HFSidebarBarAlpha"
+#define HF_KEY_SIDEBAR_EDGE_INSET       @"HFSidebarEdgeInset"
+#define HF_KEY_SIDEBAR_VISIBLE_COUNT    @"HFSidebarVisibleCount"
+#define HF_KEY_SIDEBAR_IS_RIGHT         @"HFSidebarIsRight"
+#define HF_KEY_SIDEBAR_Y_RATIO          @"HFSidebarYRatio"
+#define HF_KEY_SIDEBAR_APPS             @"HFSidebarApps"
+#define HF_KEY_SIDEBAR_CUSTOM_ICONS     @"HFSidebarCustomIcons"
 
 // ── 手势与触控热区 ──
 #define HF_KEY_SIDE_DOCKING             @"HFSideDocking"

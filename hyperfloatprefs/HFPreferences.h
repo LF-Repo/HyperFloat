@@ -12,6 +12,8 @@ void HFBundlePostOpenTestWindow(void);
 
 NSString *HFBundleLogDirectoryPath(void);
 NSString *HFBundleLogFilePath(void);
+NSString *HFBundleActiveWindowsStatePath(void);
+NSString *HFBundleSidebarIconsDirectoryPath(void);
 
 BOOL      HFBundleGetBool(NSString *key, BOOL fallback);
 NSInteger HFBundleGetInteger(NSString *key, NSInteger fallback);

@@ -26,6 +26,7 @@ HyperFloat_FILES = \
 	HyperFloatingWindow.m \
 	HyperFloatingViewController.m \
 	HyperWindowManager.m \
+	HyperSidebarManager.m \
 	HyperFloatSpringBoardFeatures.m \
 	HyperFloatNotificationFeatures.m
 HyperFloat_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-undeclared-selector -DHF_VERSION_RAW=\"$(APP_VERSION)\"

@@ -1,4 +1,5 @@
 #import "HFSettingsController.h"
+#import "HFSidebarSettingsController.h"
 #import "HFPreferences.h"
 #import "../HFSettingsKeys.h"
 #import <Preferences/PSViewController.h>
@@ -869,6 +870,103 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
 @end
 
 // ═══════════════════════════════════════════════════════════════
+// 子页面：深色模式设置（侧边栏 & 窗口遮罩，三段分段控件：自动 / 浅色 / 深色）
+// ═══════════════════════════════════════════════════════════════
+
+static NSString *HFAppearanceModeLabel(NSInteger mode) {
+    if (mode == 1) return @"浅色";
+    if (mode == 2) return @"深色";
+    return @"自动";
+}
+
+@interface HFAppearanceModeSettingsController : UITableViewController
+@end
+
+@implementation HFAppearanceModeSettingsController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"深色模式设置";
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv {
+    (void)tv;
+    return 1;
+}
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    (void)tv; (void)section;
+    return 2;
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
+    (void)tv; (void)section;
+    return @"外观模式";
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
+    (void)tv; (void)section;
+    return @"分别控制侧边栏毛玻璃与小窗半透明过渡遮罩的深浅色外观，实时生效。";
+}
+
+- (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
+    (void)tv; (void)ip;
+    return 56.0;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    (void)tv;
+    NSDictionary *p = HFBundleReadPreferences();
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+
+    BOOL isSidebar = (ip.row == 0);
+    NSString *key = isSidebar ? HF_KEY_SIDEBAR_APPEARANCE_MODE : HF_KEY_WINDOW_MASK_APPEARANCE_MODE;
+    NSInteger mode = [p[key] integerValue];
+    if (mode < 0 || mode > 2) mode = 0;
+
+    UILabel *lbl = [UILabel new];
+    lbl.translatesAutoresizingMaskIntoConstraints = NO;
+    lbl.font = [UIFont systemFontOfSize:15];
+    lbl.textColor = UIColor.labelColor;
+    lbl.text = isSidebar ? @"侧边栏" : @"窗口遮罩";
+
+    UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"自动", @"浅色", @"深色"]];
+    seg.translatesAutoresizingMaskIntoConstraints = NO;
+    seg.selectedSegmentIndex = mode;
+    objc_setAssociatedObject(seg, "hfModeKey", key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [seg addTarget:self action:@selector(_segmentChanged:) forControlEvents:UIControlEventValueChanged];
+
+    [cell.contentView addSubview:lbl];
+    [cell.contentView addSubview:seg];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [lbl.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16.0],
+        [lbl.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+
+        [seg.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16.0],
+        [seg.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+        [seg.widthAnchor constraintEqualToConstant:176.0],
+        [seg.leadingAnchor constraintGreaterThanOrEqualToAnchor:lbl.trailingAnchor constant:12.0],
+    ]];
+    return cell;
+}
+
+- (void)_segmentChanged:(UISegmentedControl *)seg {
+    NSString *key = objc_getAssociatedObject(seg, "hfModeKey");
+    if (key.length) {
+        HFBundleWritePreference(key, @(seg.selectedSegmentIndex));
+    }
+}
+
+@end
+
+// ═══════════════════════════════════════════════════════════════
 // 大类子页面（主页入口点击进入，数据由主控制器按分组提供）
 // ═══════════════════════════════════════════════════════════════
 
@@ -1040,6 +1138,17 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
     rowKbd[@"hfToggle"] = @([p[HF_KEY_KEYBOARD_IN_WINDOW] boolValue]);
     rowKbd[@"hfPrefKey"] = HF_KEY_KEYBOARD_IN_WINDOW;
 
+    NSMutableDictionary *rowNewSwipeUpClose = [HFRow(@"newSwipeUpCloseAnim", @"启用新版小窗上滑关闭动画",
+        @"开启后上滑关闭小窗采用惯性缩小渐隐动效", @"arrow.up.circle", 50, NO, NO) mutableCopy];
+    rowNewSwipeUpClose[@"hfToggle"] = @([p[HF_KEY_NEW_SWIPE_UP_CLOSE_ANIM] boolValue]);
+    rowNewSwipeUpClose[@"hfPrefKey"] = HF_KEY_NEW_SWIPE_UP_CLOSE_ANIM;
+
+    NSInteger sbMode = [p[HF_KEY_SIDEBAR_APPEARANCE_MODE] integerValue];
+    NSInteger maskMode = [p[HF_KEY_WINDOW_MASK_APPEARANCE_MODE] integerValue];
+    NSMutableDictionary *rowDarkMode = [HFRow(@"appearanceModeSettings", @"深色模式设置",
+        @"独立控制侧边栏与窗口遮罩的自动/浅色/深色外观", @"circle.righthalf.filled", 52, NO, YES) mutableCopy];
+    rowDarkMode[@"value"] = [NSString stringWithFormat:@"%@ / %@", HFAppearanceModeLabel(sbMode), HFAppearanceModeLabel(maskMode)];
+
     // ── 界面定制 ──
     NSInteger tzMode = [p[HF_KEY_TOUCH_ZONE_MODE] integerValue];
     if (tzMode < 0 || tzMode > 1) tzMode = 1;
@@ -1103,10 +1212,15 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
         @"横幅通知与通知中心点击/长按拉起浮窗", @"bell.badge", 52, NO, YES) mutableCopy];
     rowNotifFloat[@"value"] = notifAnyOn ? @"已开启" : @"已关闭";
 
+    BOOL sidebarOn = [p[HF_KEY_SIDEBAR_ENABLED] boolValue];
+    NSMutableDictionary *rowSidebar = [HFRow(@"sidebarSettings", @"侧边栏设置",
+        @"边缘侧边条呼出小窗、位置锁定、外观与应用管理", @"sidebar.left", 52, NO, YES) mutableCopy];
+    rowSidebar[@"value"] = sidebarOn ? @"已开启" : @"已关闭";
+
     // ── 各分组装配（按新分类整理） ──
     NSArray *windowSec     = @[rowSingle, rowMax, rowFreeResize, rowSide, rowDoubleTapMiniFullscreen, rowDoubleTapMiniInterval, rowDisableBottomQuickClose, rowTapTopSideMini, rowFlingTopCornerMini];
-    NSArray *invokeSec     = @[rowNotifFloat, rowGesture, rowSwitcher, rowIconMenu];
-    NSArray *appearanceSec = @[rowCR, rowMW, rowSwitcherIconScale, rowBlur, rowKeepInNC, rowKeepInCC, rowKbd];
+    NSArray *invokeSec     = @[rowSidebar, rowNotifFloat, rowGesture, rowSwitcher, rowIconMenu];
+    NSArray *appearanceSec = @[rowDarkMode, rowCR, rowMW, rowSwitcherIconScale, rowBlur, rowKeepInNC, rowKeepInCC, rowKbd, rowNewSwipeUpClose];
     NSArray *customizeSec  = @[rowTouchZoneMode, rowTouchZones, rowPillEditor];
 
     // ── 兼容性 ──
@@ -1285,6 +1399,12 @@ static NSString *HFNotifHoldModeLabel(NSInteger mode) {
         [HFNavCtrl(self) pushViewController:vc animated:YES];
     } else if ([idf isEqual:@"notifFloat"]) {
         HFNotificationFloatSettingsController *vc = [HFNotificationFloatSettingsController new];
+        [HFNavCtrl(self) pushViewController:vc animated:YES];
+    } else if ([idf isEqual:@"sidebarSettings"]) {
+        HFSidebarSettingsController *vc = [HFSidebarSettingsController new];
+        [HFNavCtrl(self) pushViewController:vc animated:YES];
+    } else if ([idf isEqual:@"appearanceModeSettings"]) {
+        HFAppearanceModeSettingsController *vc = [HFAppearanceModeSettingsController new];
         [HFNavCtrl(self) pushViewController:vc animated:YES];
     } else if ([idf isEqual:@"copyLogDir"]) {
         NSString *dir = HFBundleLogDirectoryPath();
