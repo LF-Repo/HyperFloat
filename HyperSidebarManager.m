@@ -576,11 +576,13 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
     CGFloat maxAvailH = MAX(140.0, b.size.height - topSafe - bottomSafe - 24.0);
     CGFloat panelH = MIN(desiredH, maxAvailH);
 
-    // 围绕触发条中心上下展开，同时安全钳制在屏幕内
-    CGFloat triggerCenterY = b.size.height * g_sidebarYRatio + panelH * 0.12;
+    // 以触发条最上方再抬高半个应用图标（22pt）为起点向下展开；若下方空间不够则自动上移钳制在安全区内
+    CGRect handleHit = [self _restHandleHitFrameForIsRight:g_sidebarIsRight yRatio:g_sidebarYRatio];
+    CGFloat barLen = MAX(40.0, MIN(g_sidebarBarLength, 320.0));
+    CGFloat triggerTopY = CGRectGetMidY(handleHit) - barLen * 0.5 - 22.0;
     CGFloat minY = topSafe + 8.0;
     CGFloat maxY = MAX(minY, b.size.height - bottomSafe - panelH - 12.0);
-    CGFloat y = MAX(minY, MIN(triggerCenterY - panelH * 0.5, maxY));
+    CGFloat y = MAX(minY, MIN(triggerTopY, maxY));
 
     CGFloat edgeMargin = 12.0;
     CGFloat x = g_sidebarIsRight ? (b.size.width - panelW - edgeMargin) : edgeMargin;
