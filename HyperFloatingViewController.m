@@ -268,6 +268,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     BOOL _fullscreenHandoffFinished;
     BOOL _fullscreenVisualReady;
     BOOL _fullscreenAppFrontReady;
+    BOOL _fullscreenWaitingTxIdle;
 }
 @end
 
@@ -3326,6 +3327,7 @@ static CGFloat HFExpandRotationAngleForOrientation(UIInterfaceOrientation orient
     self.expandingFullscreenBundleID = nil;
     _fullscreenVisualReady = NO;
     _fullscreenAppFrontReady = NO;
+    _fullscreenWaitingTxIdle = NO;
     _currentState = HyperFloatingStateHidden;
 
     UIWindow *win = self.view.window;
@@ -3339,7 +3341,19 @@ static CGFloat HFExpandRotationAngleForOrientation(UIInterfaceOrientation orient
 - (void)_tryCompleteFullscreenHandoffIfReady {
     if (!self.isExpandingToFullscreen || _fullscreenHandoffFinished) return;
     if (_fullscreenVisualReady && _fullscreenAppFrontReady) {
-        [self _finishAndRemoveFullscreenExpandWindow];
+        if (!HFIsMainWorkspaceTransactionBusy()) {
+            [self _finishAndRemoveFullscreenExpandWindow];
+            return;
+        }
+        if (_fullscreenWaitingTxIdle) return;
+        _fullscreenWaitingTxIdle = YES;
+        __weak typeof(self) weakSelf = self;
+        HFWaitForMainWorkspaceIdleThen(0.50, ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf->_fullscreenWaitingTxIdle = NO;
+            [strongSelf _finishAndRemoveFullscreenExpandWindow];
+        });
     }
 }
 
@@ -3355,7 +3369,7 @@ static CGFloat HFExpandRotationAngleForOrientation(UIInterfaceOrientation orient
     });
 }
 
-- (void)_triggerSilentFullscreenLaunchForBundleID:(NSString *)bundleID {
+- (void)_executeSilentFullscreenLaunchForBundleID:(NSString *)bundleID {
     if (!self.isExpandingToFullscreen || _fullscreenHandoffFinished || !bundleID.length) return;
 
     // 极少数自定义 Scene 需先释放以便目标 App 回到主 Scene；绝大多数自然 Scene 保持 _UIContextLayerHostView 实时显示直至真实全屏 App 就位
@@ -3377,6 +3391,34 @@ static CGFloat HFExpandRotationAngleForOrientation(UIInterfaceOrientation orient
             [self _tryCompleteFullscreenHandoffIfReady];
         }
     }
+}
+
+- (void)_triggerSilentFullscreenLaunchForBundleID:(NSString *)bundleID {
+    if (!self.isExpandingToFullscreen || _fullscreenHandoffFinished || !bundleID.length) return;
+    CFTimeInterval sinceCorner = CACurrentMediaTime() - HFLastCornerGestureReleaseTimestamp();
+    BOOL wsBusy = HFIsMainWorkspaceTransactionBusy();
+
+    // 已知限制 / TODO（交由后续优化）：
+    // 上滑挂起迷你小窗松手后，系统 SBDeckSwitcherPanGestureWorkspaceTransaction / SBFluidSwitcher
+    // 的回桌面图标动画约持续 0.65~0.75s。若在不到 0.78s 内极速双击全屏并立刻切前台，会硬打断
+    // 回图标过渡动画，触发 SBFluidSwitcher 残留卡片裁切/半透明错乱。
+    // 当前采用安全保守的 0.78s 最小避让窗口（仅在极速连招时补足约 0.15~0.25s 延迟，正常使用 0 延迟）；
+    // 代价是极速连招刚进入全屏的约 0.2s 内无法立刻上拉多任务，如需根除需安全介入并收尾
+    // SBDeckSwitcherPanGestureWorkspaceTransaction 状态机（跨 iOS 版本风险较高，暂不强行介入）。
+    static const CFTimeInterval kMinCornerSettleInterval = 0.78;
+    if (wsBusy && sinceCorner >= 0.0 && sinceCorner < kMinCornerSettleInterval) {
+        NSTimeInterval remaining = kMinCornerSettleInterval - sinceCorner;
+        HFLog(@"[FullscreenExpand] Delaying silent launch by %.3fs to clear corner home-gesture animation", remaining);
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf _executeSilentFullscreenLaunchForBundleID:bundleID];
+        });
+        return;
+    }
+
+    [self _executeSilentFullscreenLaunchForBundleID:bundleID];
 }
 
 - (void)_expandToFullscreen {
@@ -3408,6 +3450,7 @@ static CGFloat HFExpandRotationAngleForOrientation(UIInterfaceOrientation orient
     _fullscreenHandoffFinished = NO;
     _fullscreenVisualReady = NO;
     _fullscreenAppFrontReady = NO;
+    _fullscreenWaitingTxIdle = NO;
 
     [self _cancelCornerArcsTimer];
     [self _cancelShellOutlineTimer];
@@ -3587,7 +3630,7 @@ static CGFloat HFExpandRotationAngleForOrientation(UIInterfaceOrientation orient
         strongSelf->_fullscreenVisualReady = YES;
         [strongSelf _tryCompleteFullscreenHandoffIfReady];
     });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.58 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.95 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
         [strongSelf _finishAndRemoveFullscreenExpandWindow];

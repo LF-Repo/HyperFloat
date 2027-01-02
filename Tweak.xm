@@ -99,6 +99,11 @@ NSMutableDictionary<NSString *, NSNumber *> *g_floatingShowTimestamps = nil;
 
 static NSString *g_hfSuppressLaunchAnimBundleID = nil;
 static CFTimeInterval g_hfSuppressLaunchAnimDeadline = 0.0;
+static CFTimeInterval g_hfLastCornerGestureReleaseTs = 0.0;
+
+CFTimeInterval HFLastCornerGestureReleaseTimestamp(void) {
+    return g_hfLastCornerGestureReleaseTs;
+}
 
 void HFArmSuppressLaunchAnimationForBundleID(NSString *bundleID, NSTimeInterval duration) {
     if (!bundleID.length) return;
@@ -169,6 +174,12 @@ static BOOL HFApplySuppressLaunchAnimationIfNeeded(id request) {
                         break;
                     }
                 }
+            }
+        }
+        if (!matched) {
+            id label = HFValueForKeySafe(request, @"eventLabel");
+            if ([label isKindOfClass:[NSString class]] && [(NSString *)label containsString:@"SBFluidSwitcherGesture"]) {
+                matched = YES;
             }
         }
         if (!matched) return NO;
@@ -257,6 +268,44 @@ void HFLaunchAppFullscreenWithoutAnimation(NSString *bundleID) {
             HFLog(@"[FullscreenExpand] Fallback launchApplicationWithIdentifier: %@ (suppressed via hook)", bundleID);
         }
     }
+}
+
+BOOL HFIsMainWorkspaceTransactionBusy(void) {
+    Class wsClass = NSClassFromString(@"SBMainWorkspace");
+    if (!wsClass) return NO;
+    id ws = [wsClass respondsToSelector:@selector(_instanceIfExists)]
+        ? ((id (*)(id, SEL))objc_msgSend)(wsClass, @selector(_instanceIfExists))
+        : ([wsClass respondsToSelector:@selector(sharedInstance)]
+            ? ((id (*)(id, SEL))objc_msgSend)(wsClass, @selector(sharedInstance))
+            : nil);
+    if (!ws) return NO;
+    id tx = HFValueForKeySafe(ws, @"currentTransaction");
+    if (!tx) return NO;
+    BOOL running = [tx respondsToSelector:@selector(isRunning)] ? ((BOOL (*)(id, SEL))objc_msgSend)(tx, @selector(isRunning)) : YES;
+    BOOL complete = [tx respondsToSelector:@selector(isComplete)] ? ((BOOL (*)(id, SEL))objc_msgSend)(tx, @selector(isComplete)) : NO;
+    return (running && !complete);
+}
+
+static void HFPollWorkspaceIdle(CFTimeInterval deadline, dispatch_block_t block) {
+    if (!HFIsMainWorkspaceTransactionBusy() || CACurrentMediaTime() >= deadline) {
+        if (block) block();
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.025 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        HFPollWorkspaceIdle(deadline, block);
+    });
+}
+
+void HFWaitForMainWorkspaceIdleThen(NSTimeInterval maxWait, dispatch_block_t block) {
+    if (!block) return;
+    if (!HFIsMainWorkspaceTransactionBusy()) {
+        block();
+        return;
+    }
+    CFTimeInterval deadline = CACurrentMediaTime() + MAX(0.05, maxWait);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.025 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        HFPollWorkspaceIdle(deadline, block);
+    });
 }
 
 static BOOL g_gestureArmed = NO;
@@ -515,6 +564,7 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
             }
         }
         if (capturedApp) {
+            g_hfLastCornerGestureReleaseTs = CACurrentMediaTime();
             HFLog(@"Corner gesture released -> showWindowForApp at (%.1f, %.1f) isLeft=%d", releasePt.x, releasePt.y, isLeft);
             [[HyperWindowManager sharedManager] showWindowForApp:capturedApp atPoint:releasePt isLeft:isLeft];
         }

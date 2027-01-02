@@ -300,6 +300,9 @@ void HFArmSuppressLaunchAnimationForBundleID(NSString *bundleID, NSTimeInterval 
 void HFClearSuppressLaunchAnimation(void);
 BOOL HFHasPendingFullscreenExpandHandoff(void);
 void HFLaunchAppFullscreenWithoutAnimation(NSString *bundleID);
+BOOL HFIsMainWorkspaceTransactionBusy(void);
+void HFWaitForMainWorkspaceIdleThen(NSTimeInterval maxWait, dispatch_block_t block);
+CFTimeInterval HFLastCornerGestureReleaseTimestamp(void);
 #ifdef __cplusplus
 }
 #endif
