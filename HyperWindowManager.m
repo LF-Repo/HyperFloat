@@ -124,8 +124,15 @@
 
 - (void)_refreshWindowLevels {
     CGFloat baseLevel = UIWindowLevelStatusBar + 500.0;
+    NSInteger normalIdx = 0;
     for (NSInteger i = 0; i < (NSInteger)_windows.count; i++) {
-        _windows[i].windowLevel = baseLevel + i * 1.0;
+        HyperFloatingWindow *w = _windows[i];
+        if (w.hyperVC.isExpandingToFullscreen) {
+            w.windowLevel = UIWindowLevelNormal + 500.0;
+        } else {
+            w.windowLevel = baseLevel + normalIdx * 1.0;
+            normalIdx++;
+        }
     }
 }
 
@@ -523,6 +530,7 @@
 
 - (void)bringWindowToFront:(HyperFloatingWindow *)window {
     if (!window || !_windows.count) return;
+    if (window.hyperVC.isExpandingToFullscreen) return;
     if (_windows.lastObject != window) {
         [_windows removeObject:window];
         [_windows addObject:window];
@@ -661,8 +669,19 @@
 
 - (void)handleFrontDisplayDidChangeToBundleID:(NSString *)bundleID {
     if (!bundleID.length) return;
+
+    // 优先通知正在执行全屏展开无痕接管的窗口（其 hostedBundleID 在释放 Scene 后已清空）
+    for (HyperFloatingWindow *w in [_windows copy]) {
+        if (w.hyperVC.isExpandingToFullscreen &&
+            [w.hyperVC.expandingFullscreenBundleID isEqualToString:bundleID]) {
+            HFLog(@"[FullscreenExpand] frontDisplayDidChange confirmed %@ -> finishing handoff", bundleID);
+            [w.hyperVC notifyFullscreenHandoffDidReachFront];
+            return;
+        }
+    }
+
     HyperFloatingWindow *win = [self windowForBundleID:bundleID];
-    if (!win || win.isHidden) return;
+    if (!win || win.isHidden || win.hyperVC.isExpandingToFullscreen) return;
 
     NSNumber *ts = g_floatingShowTimestamps[bundleID];
     if (ts && (CACurrentMediaTime() - ts.doubleValue < 0.8)) {

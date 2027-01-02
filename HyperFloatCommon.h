@@ -41,6 +41,7 @@ extern BOOL g_keepWindowInCC;
 extern BOOL g_freeResizeEnabled;
 extern BOOL g_keyboardInWindowEnabled;
 extern BOOL g_newSwipeUpCloseAnim;
+extern BOOL g_fullscreenExpandAnim;
 extern NSInteger g_sidebarAppearanceMode;    // 0=自动, 1=浅色, 2=深色
 extern NSInteger g_windowMaskAppearanceMode; // 0=自动, 1=浅色, 2=深色
 
@@ -184,6 +185,7 @@ static inline void HFReloadPreferences(void) {
     g_freeResizeEnabled         = HFPrefBool(prefs,  HF_KEY_FREE_RESIZE,         YES);
     g_keyboardInWindowEnabled   = HFPrefBool(prefs,  HF_KEY_KEYBOARD_IN_WINDOW,  NO);
     g_newSwipeUpCloseAnim       = HFPrefBool(prefs,  HF_KEY_NEW_SWIPE_UP_CLOSE_ANIM, YES);
+    g_fullscreenExpandAnim      = HFPrefBool(prefs,  HF_KEY_FULLSCREEN_EXPAND_ANIM,  YES);
     g_sidebarAppearanceMode     = HFPrefInt(prefs,   HF_KEY_SIDEBAR_APPEARANCE_MODE, 0, 0, 2);
     g_windowMaskAppearanceMode  = HFPrefInt(prefs,   HF_KEY_WINDOW_MASK_APPEARANCE_MODE, 0, 0, 2);
 
@@ -290,6 +292,17 @@ extern NSMutableDictionary<NSString *, NSNumber *> *g_hostedPids;
 extern NSMutableDictionary<NSString *, id> *g_wakeAssertions;
 extern NSMutableDictionary<NSString *, NSNumber *> *g_floatingShowTimestamps;
 extern UIInterfaceOrientation g_hfActiveOrientation;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+void HFArmSuppressLaunchAnimationForBundleID(NSString *bundleID, NSTimeInterval duration);
+void HFClearSuppressLaunchAnimation(void);
+BOOL HFHasPendingFullscreenExpandHandoff(void);
+void HFLaunchAppFullscreenWithoutAnimation(NSString *bundleID);
+#ifdef __cplusplus
+}
+#endif
 
 static inline BOOL HFIsBundleIDHosted(NSString *bundleID) {
     if (!g_forceForegroundEnabled || !bundleID.length || !g_hostedBundleIDs.count) return NO;

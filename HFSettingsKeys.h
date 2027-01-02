@@ -37,6 +37,7 @@
 #define HF_KEY_FREE_RESIZE              @"HFFreeResizeEnabled"
 #define HF_KEY_KEYBOARD_IN_WINDOW       @"keyboardInWindowEnabled"
 #define HF_KEY_NEW_SWIPE_UP_CLOSE_ANIM  @"HFNewSwipeUpCloseAnim"
+#define HF_KEY_FULLSCREEN_EXPAND_ANIM   @"HFFullscreenExpandAnim"
 #define HF_KEY_SIDEBAR_APPEARANCE_MODE  @"HFSidebarAppearanceMode"
 #define HF_KEY_WINDOW_MASK_APPEARANCE_MODE @"HFWindowMaskAppearanceMode"
 

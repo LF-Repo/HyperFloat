@@ -1143,6 +1143,11 @@ static NSString *HFAppearanceModeLabel(NSInteger mode) {
     rowNewSwipeUpClose[@"hfToggle"] = @([p[HF_KEY_NEW_SWIPE_UP_CLOSE_ANIM] boolValue]);
     rowNewSwipeUpClose[@"hfPrefKey"] = HF_KEY_NEW_SWIPE_UP_CLOSE_ANIM;
 
+    NSMutableDictionary *rowFullscreenExpandAnim = [HFRow(@"fullscreenExpandAnim", @"启用小窗展开全屏动画",
+        @"开启后小窗放大全屏采用 iOS 原生展开动效，且不遮挡其他小窗", @"arrow.up.left.and.arrow.down.right.circle", 50, NO, NO) mutableCopy];
+    rowFullscreenExpandAnim[@"hfToggle"] = @([p[HF_KEY_FULLSCREEN_EXPAND_ANIM] boolValue]);
+    rowFullscreenExpandAnim[@"hfPrefKey"] = HF_KEY_FULLSCREEN_EXPAND_ANIM;
+
     NSInteger sbMode = [p[HF_KEY_SIDEBAR_APPEARANCE_MODE] integerValue];
     NSInteger maskMode = [p[HF_KEY_WINDOW_MASK_APPEARANCE_MODE] integerValue];
     NSMutableDictionary *rowDarkMode = [HFRow(@"appearanceModeSettings", @"深色模式设置",
@@ -1220,7 +1225,7 @@ static NSString *HFAppearanceModeLabel(NSInteger mode) {
     // ── 各分组装配（按新分类整理） ──
     NSArray *windowSec     = @[rowSingle, rowMax, rowFreeResize, rowSide, rowDoubleTapMiniFullscreen, rowDoubleTapMiniInterval, rowDisableBottomQuickClose, rowTapTopSideMini, rowFlingTopCornerMini];
     NSArray *invokeSec     = @[rowSidebar, rowNotifFloat, rowGesture, rowSwitcher, rowIconMenu];
-    NSArray *appearanceSec = @[rowDarkMode, rowCR, rowMW, rowSwitcherIconScale, rowBlur, rowKeepInNC, rowKeepInCC, rowKbd, rowNewSwipeUpClose];
+    NSArray *appearanceSec = @[rowDarkMode, rowCR, rowMW, rowSwitcherIconScale, rowBlur, rowKeepInNC, rowKeepInCC, rowKbd, rowNewSwipeUpClose, rowFullscreenExpandAnim];
     NSArray *customizeSec  = @[rowTouchZoneMode, rowTouchZones, rowPillEditor];
 
     // ── 兼容性 ──

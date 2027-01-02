@@ -77,6 +77,9 @@
 @property (nonatomic, assign) BOOL hiddenForNotificationCenter;
 // 控制中心自动隐藏标记（下拉控制中心渐变隐藏，收起后渐变恢复）
 @property (nonatomic, assign) BOOL hiddenForControlCenter;
+// 正在执行小窗展开全屏自定义动画与无痕接管
+@property (nonatomic, assign) BOOL isExpandingToFullscreen;
+@property (nonatomic, copy) NSString *expandingFullscreenBundleID;
 
 - (CGRect)hyperLogicalScreenBounds;
 - (CGRect)hyperPhysicalScreenBounds;
@@ -100,5 +103,6 @@
 - (void)hideForControlCenterAnimated:(BOOL)animated;
 - (void)restoreAfterControlCenterAnimated:(BOOL)animated;
 - (void)refreshHostedSceneIfVisible;
+- (void)notifyFullscreenHandoffDidReachFront;
 
 @end

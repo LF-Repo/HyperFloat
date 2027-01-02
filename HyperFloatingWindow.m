@@ -79,7 +79,7 @@ static CGFloat HFRotationAngleForOrientation(UIInterfaceOrientation orientation)
         HyperFloatingWindow *upper = windows[i];
         if (!upper || upper.isHidden || upper.alpha <= 0.01) continue;
         HyperFloatingViewController *uvc = upper.hyperVC ?: (HyperFloatingViewController *)upper.rootViewController;
-        if (!uvc || uvc.currentState == HyperFloatingStateHidden) continue;
+        if (!uvc || uvc.currentState == HyperFloatingStateHidden || uvc.isExpandingToFullscreen) continue;
 
         CGPoint ptInUpper = [upper convertPoint:point fromWindow:self];
         if (CGRectContainsPoint(uvc.windowWrapperView.frame, ptInUpper)) {
@@ -108,7 +108,7 @@ static CGFloat HFRotationAngleForOrientation(UIInterfaceOrientation orientation)
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     HyperFloatingViewController *vc = self.hyperVC ?: (HyperFloatingViewController *)self.rootViewController;
-    if (!vc || self.isHidden || self.alpha <= 0.01) {
+    if (!vc || self.isHidden || self.alpha <= 0.01 || vc.isExpandingToFullscreen) {
         return nil;
     }
     if ([self _isPointOccludedByHigherFloatingWindow:point]) {

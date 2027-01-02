@@ -47,6 +47,7 @@ NSDictionary *HFBundleDefaultPreferences(void) {
         HF_KEY_FREE_RESIZE:          @YES,
         HF_KEY_KEYBOARD_IN_WINDOW:   @NO,
         HF_KEY_NEW_SWIPE_UP_CLOSE_ANIM: @YES,
+        HF_KEY_FULLSCREEN_EXPAND_ANIM:  @YES,
         HF_KEY_SIDEBAR_APPEARANCE_MODE: @0,
         HF_KEY_WINDOW_MASK_APPEARANCE_MODE: @0,
 

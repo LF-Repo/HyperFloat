@@ -44,6 +44,7 @@ BOOL g_keepWindowInCC = YES;
 BOOL g_freeResizeEnabled = YES;
 BOOL g_keyboardInWindowEnabled = NO;
 BOOL g_newSwipeUpCloseAnim = YES;
+BOOL g_fullscreenExpandAnim = YES;
 NSInteger g_sidebarAppearanceMode = 0;
 NSInteger g_windowMaskAppearanceMode = 0;
 
@@ -95,6 +96,168 @@ NSMutableSet<NSString *> *g_hostedBundleIDs = nil;
 NSMutableDictionary<NSString *, NSNumber *> *g_hostedPids = nil;
 NSMutableDictionary<NSString *, id> *g_wakeAssertions = nil;
 NSMutableDictionary<NSString *, NSNumber *> *g_floatingShowTimestamps = nil;
+
+static NSString *g_hfSuppressLaunchAnimBundleID = nil;
+static CFTimeInterval g_hfSuppressLaunchAnimDeadline = 0.0;
+
+void HFArmSuppressLaunchAnimationForBundleID(NSString *bundleID, NSTimeInterval duration) {
+    if (!bundleID.length) return;
+    g_hfSuppressLaunchAnimBundleID = [bundleID copy];
+    g_hfSuppressLaunchAnimDeadline = CACurrentMediaTime() + MAX(0.3, duration);
+    HFLog(@"[FullscreenExpand] Armed system launch animation suppression for %@ (%.2fs)", bundleID, duration);
+}
+
+void HFClearSuppressLaunchAnimation(void) {
+    g_hfSuppressLaunchAnimBundleID = nil;
+    g_hfSuppressLaunchAnimDeadline = 0.0;
+}
+
+BOOL HFHasPendingFullscreenExpandHandoff(void) {
+    if (!g_hfSuppressLaunchAnimBundleID.length) return NO;
+    if (CACurrentMediaTime() > g_hfSuppressLaunchAnimDeadline) {
+        g_hfSuppressLaunchAnimBundleID = nil;
+        g_hfSuppressLaunchAnimDeadline = 0.0;
+        return NO;
+    }
+    return YES;
+}
+
+static id HFValueForKeySafe(id obj, NSString *key) {
+    if (!obj || !key.length) return nil;
+    @try {
+        SEL sel = NSSelectorFromString(key);
+        if ([obj respondsToSelector:sel]) {
+            return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
+        }
+        return [obj valueForKey:key];
+    } @catch (__unused NSException *e) {
+        return nil;
+    }
+}
+
+static BOOL HFApplySuppressLaunchAnimationIfNeeded(id request) {
+    if (!request || !HFHasPendingFullscreenExpandHandoff()) return NO;
+    NSString *targetBid = g_hfSuppressLaunchAnimBundleID;
+    if (!targetBid.length) return NO;
+
+    @try {
+        id appCtx = HFValueForKeySafe(request, @"applicationContext");
+        if (!appCtx) return NO;
+
+        BOOL matched = NO;
+        id actEntity = HFValueForKeySafe(appCtx, @"activatingEntity");
+        if (actEntity) {
+            id app = HFValueForKeySafe(actEntity, @"application");
+            NSString *bid = HFValueForKeySafe(app, @"bundleIdentifier");
+            if (!bid.length) {
+                id sceneEntity = HFValueForKeySafe(actEntity, @"applicationSceneEntity");
+                id sApp = HFValueForKeySafe(sceneEntity, @"application");
+                bid = HFValueForKeySafe(sApp, @"bundleIdentifier");
+            }
+            if ([bid isKindOfClass:[NSString class]] && [bid isEqualToString:targetBid]) {
+                matched = YES;
+            }
+        }
+        if (!matched) {
+            id entities = HFValueForKeySafe(appCtx, @"applicationSceneEntities");
+            if ([entities isKindOfClass:[NSSet class]]) {
+                for (id entity in (NSSet *)entities) {
+                    id app = HFValueForKeySafe(entity, @"application");
+                    NSString *bid = HFValueForKeySafe(app, @"bundleIdentifier");
+                    if ([bid isKindOfClass:[NSString class]] && [bid isEqualToString:targetBid]) {
+                        matched = YES;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!matched) return NO;
+
+        SEL setAnimDisSel = NSSelectorFromString(@"setAnimationDisabled:");
+        if ([appCtx respondsToSelector:setAnimDisSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(appCtx, setAnimDisSel, YES);
+        }
+        if ([request respondsToSelector:setAnimDisSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(request, setAnimDisSel, YES);
+        }
+        HFLog(@"[FullscreenExpand] Suppressed system transition animation for %@", targetBid);
+        return YES;
+    } @catch (NSException *e) {
+        HFLog(@"[FullscreenExpand] suppress check exception: %@", e);
+        return NO;
+    }
+}
+
+void HFLaunchAppFullscreenWithoutAnimation(NSString *bundleID) {
+    if (!bundleID.length) return;
+    HFArmSuppressLaunchAnimationForBundleID(bundleID, 1.5);
+
+    BOOL launched = NO;
+    @try {
+        Class wsClass = NSClassFromString(@"SBMainWorkspace");
+        Class appCtrlCls = NSClassFromString(@"SBApplicationController");
+        Class entityCls = NSClassFromString(@"SBDeviceApplicationSceneEntity");
+        if (wsClass && appCtrlCls && entityCls) {
+            id ws = [wsClass respondsToSelector:@selector(_instanceIfExists)]
+                ? ((id (*)(id, SEL))objc_msgSend)(wsClass, @selector(_instanceIfExists))
+                : ([wsClass respondsToSelector:@selector(sharedInstance)]
+                    ? ((id (*)(id, SEL))objc_msgSend)(wsClass, @selector(sharedInstance))
+                    : nil);
+            id appCtrl = [appCtrlCls respondsToSelector:@selector(sharedInstance)]
+                ? ((id (*)(id, SEL))objc_msgSend)(appCtrlCls, @selector(sharedInstance))
+                : nil;
+            id sbApp = (appCtrl && [appCtrl respondsToSelector:@selector(applicationWithBundleIdentifier:)])
+                ? ((id (*)(id, SEL, id))objc_msgSend)(appCtrl, @selector(applicationWithBundleIdentifier:), bundleID)
+                : nil;
+            SEL initEntSel = NSSelectorFromString(@"initWithApplicationForMainDisplay:");
+            id entity = (sbApp && [entityCls instancesRespondToSelector:initEntSel])
+                ? ((id (*)(id, SEL, id))objc_msgSend)([entityCls alloc], initEntSel, sbApp)
+                : nil;
+            SEL reqSel = NSSelectorFromString(@"requestTransitionWithOptions:builder:validator:");
+            if (ws && entity && [ws respondsToSelector:reqSel]) {
+                void (^builder)(id) = ^(id request) {
+                    SEL modSel = NSSelectorFromString(@"modifyApplicationContext:");
+                    if ([request respondsToSelector:modSel]) {
+                        void (^ctxBlock)(id) = ^(id ctx) {
+                            SEL setRoleSel = NSSelectorFromString(@"setEntity:forLayoutRole:");
+                            SEL setActSel = NSSelectorFromString(@"setActivatingEntity:");
+                            if ([ctx respondsToSelector:setRoleSel]) {
+                                ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(ctx, setRoleSel, entity, 1);
+                            } else if ([ctx respondsToSelector:setActSel]) {
+                                ((void (*)(id, SEL, id))objc_msgSend)(ctx, setActSel, entity);
+                            }
+                            SEL setAnimDisSel = NSSelectorFromString(@"setAnimationDisabled:");
+                            if ([ctx respondsToSelector:setAnimDisSel]) {
+                                ((void (*)(id, SEL, BOOL))objc_msgSend)(ctx, setAnimDisSel, YES);
+                            }
+                        };
+                        ((void (*)(id, SEL, id))objc_msgSend)(request, modSel, ctxBlock);
+                    }
+                    SEL setAnimDisSel = NSSelectorFromString(@"setAnimationDisabled:");
+                    if ([request respondsToSelector:setAnimDisSel]) {
+                        ((void (*)(id, SEL, BOOL))objc_msgSend)(request, setAnimDisSel, YES);
+                    }
+                };
+                BOOL (^validator)(id) = ^BOOL(id request) {
+                    (void)request;
+                    return YES;
+                };
+                launched = ((BOOL (*)(id, SEL, NSUInteger, id, id))objc_msgSend)(ws, reqSel, 0, builder, validator);
+                HFLog(@"[FullscreenExpand] SBMainWorkspace silent launch %@ -> ok=%d", bundleID, launched);
+            }
+        }
+    } @catch (NSException *e) {
+        HFLog(@"[FullscreenExpand] SBMainWorkspace silent launch exception: %@", e);
+    }
+
+    if (!launched) {
+        UIApplication *app = [UIApplication sharedApplication];
+        if ([app respondsToSelector:@selector(launchApplicationWithIdentifier:suspended:)]) {
+            [app launchApplicationWithIdentifier:bundleID suspended:NO];
+            HFLog(@"[FullscreenExpand] Fallback launchApplicationWithIdentifier: %@ (suppressed via hook)", bundleID);
+        }
+    }
+}
 
 static BOOL g_gestureArmed = NO;
 static BOOL g_gestureIsLeft = NO;
@@ -374,7 +537,7 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
 
 - (void)frontDisplayDidChange:(id)newDisplay {
     %orig;
-    if (!g_hostedBundleIDs.count) return;
+    if (!g_hostedBundleIDs.count && !HFHasPendingFullscreenExpandHandoff()) return;
 
     NSString *frontBundleID = nil;
     if (newDisplay && [newDisplay respondsToSelector:@selector(bundleIdentifier)]) {
@@ -390,7 +553,7 @@ static void HFOpenTestWindowCallback(CFNotificationCenterRef center, void *obser
         }
     }
 
-    if (frontBundleID.length > 0 && [g_hostedBundleIDs containsObject:frontBundleID]) {
+    if (frontBundleID.length > 0 && ([g_hostedBundleIDs containsObject:frontBundleID] || HFHasPendingFullscreenExpandHandoff())) {
         NSString *bidCopy = [frontBundleID copy];
         void (^closeBlock)(void) = ^{
             [[HyperWindowManager sharedManager] handleFrontDisplayDidChangeToBundleID:bidCopy];
@@ -1093,6 +1256,7 @@ static const void *kHFContextMenuPatchedKey = &kHFContextMenuPatchedKey;
     if (HFNotificationShouldInterceptWorkspaceTransition(self, request)) {
         return NO;
     }
+    HFApplySuppressLaunchAnimationIfNeeded(request);
     return %orig;
 }
 
@@ -1100,6 +1264,12 @@ static const void *kHFContextMenuPatchedKey = &kHFContextMenuPatchedKey;
     if (HFNotificationShouldInterceptWorkspaceTransition(self, request)) {
         return NO;
     }
+    HFApplySuppressLaunchAnimationIfNeeded(request);
+    return %orig;
+}
+
+- (id)transactionForTransitionRequest:(id)request {
+    HFApplySuppressLaunchAnimationIfNeeded(request);
     return %orig;
 }
 

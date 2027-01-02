@@ -263,6 +263,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     dispatch_source_t _procExitSource;
     UIControl *_miniDoubleTapOverlay;
     dispatch_block_t _miniDoubleTapExpireBlock;
+    UIView *_fullscreenExpandBackdropView;
+    UIView *_fullscreenExpandSnapshotView;
+    BOOL _fullscreenHandoffFinished;
+    BOOL _fullscreenVisualReady;
+    BOOL _fullscreenAppFrontReady;
 }
 @end
 
@@ -560,7 +565,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 - (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation { return UIInterfaceOrientationPortrait; }
 
 - (void)handleOrientationChange {
-    if (!self.isViewLoaded) return;
+    if (!self.isViewLoaded || self.isExpandingToFullscreen) return;
     CGRect vp = [self hyperPhysicalScreenBounds];
     CGSize newSize = vp.size;
     CGFloat screenW = newSize.width;
@@ -2454,7 +2459,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.28 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 __strong typeof(weakSelf) strongSelf = weakSelf;
-                if (!strongSelf || strongSelf.currentState != HyperFloatingStateExpanded) return;
+                if (!strongSelf || strongSelf.currentState != HyperFloatingStateExpanded || strongSelf.isExpandingToFullscreen) return;
                 [UIView animateWithDuration:0.22
                                       delay:0.0
                                     options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
@@ -3264,24 +3269,329 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self switchToState:HyperFloatingStateHidden animated:YES];
 }
 
-- (void)_expandToFullscreen {
-    [self _hidePillImmediately];
-    NSString *bundleID = [self.hostedBundleID copy];
-    HFLog(@"_expandToFullscreen: returning to fullscreen for %@", bundleID);
+static void HFRemoveAllLayerAnimationsRecursively(UIView *view) {
+    if (!view) return;
+    [view.layer removeAllAnimations];
+    for (UIView *sub in view.subviews) {
+        HFRemoveAllLayerAnimationsRecursively(sub);
+    }
+}
 
-    // 先解除托管视图与全局状态，防止重回全屏时与关闭动画竞争导致黑屏/重播动画
+static CGFloat HFDeviceDisplayCornerRadius(void) {
+    static CGFloat cached = -1.0;
+    if (cached >= 0.0) return cached;
+    CGFloat radius = 0.0;
+    @try {
+        id val = [[UIScreen mainScreen] valueForKey:@"_displayCornerRadius"];
+        if ([val respondsToSelector:@selector(doubleValue)]) {
+            CGFloat r = (CGFloat)[val doubleValue];
+            if (r > 0.0 && r < 100.0) {
+                radius = r;
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    cached = radius;
+    return cached;
+}
+
+static CGFloat HFExpandRotationAngleForOrientation(UIInterfaceOrientation orientation) {
+    switch (orientation) {
+        case UIInterfaceOrientationLandscapeRight:
+            return (CGFloat)M_PI_2;
+        case UIInterfaceOrientationLandscapeLeft:
+            return (CGFloat)(-M_PI_2);
+        case UIInterfaceOrientationPortraitUpsideDown:
+            return (CGFloat)M_PI;
+        case UIInterfaceOrientationPortrait:
+        default:
+            return 0.0;
+    }
+}
+
+- (void)_finishAndRemoveFullscreenExpandWindow {
+    if (_fullscreenHandoffFinished) return;
+    _fullscreenHandoffFinished = YES;
+    HFClearSuppressLaunchAnimation();
+
+    // 真实全屏 App 已在底层像素级就位，立即无痕撤掉浮窗与暗化垫层，避免淡出时露出暗色背景产生“重新加载/闪暗”错觉
+    [_fullscreenExpandSnapshotView removeFromSuperview];
+    _fullscreenExpandSnapshotView = nil;
+    [_fullscreenExpandBackdropView removeFromSuperview];
+    _fullscreenExpandBackdropView = nil;
+
     _skipBackgroundSceneOnRelease = YES;
     [self hostApplication:nil];
-    [self switchToState:HyperFloatingStateHidden animated:YES];
 
-    if (bundleID.length > 0) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.28 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            UIApplication *app = [UIApplication sharedApplication];
-            if ([app respondsToSelector:@selector(launchApplicationWithIdentifier:suspended:)]) {
-                [app launchApplicationWithIdentifier:bundleID suspended:NO];
-            }
-        });
+    self.isExpandingToFullscreen = NO;
+    self.expandingFullscreenBundleID = nil;
+    _fullscreenVisualReady = NO;
+    _fullscreenAppFrontReady = NO;
+    _currentState = HyperFloatingStateHidden;
+
+    UIWindow *win = self.view.window;
+    if ([win isKindOfClass:[HyperFloatingWindow class]]) {
+        [[HyperWindowManager sharedManager] removeWindow:(HyperFloatingWindow *)win];
+    } else {
+        win.hidden = YES;
     }
+}
+
+- (void)_tryCompleteFullscreenHandoffIfReady {
+    if (!self.isExpandingToFullscreen || _fullscreenHandoffFinished) return;
+    if (_fullscreenVisualReady && _fullscreenAppFrontReady) {
+        [self _finishAndRemoveFullscreenExpandWindow];
+    }
+}
+
+- (void)notifyFullscreenHandoffDidReachFront {
+    if (!self.isExpandingToFullscreen || _fullscreenHandoffFinished) return;
+    _fullscreenAppFrontReady = YES;
+    // 给底层真实 App 1~2 帧合成缓冲，若视觉展开也已到位则瞬间无痕交接
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf _tryCompleteFullscreenHandoffIfReady];
+    });
+}
+
+- (void)_triggerSilentFullscreenLaunchForBundleID:(NSString *)bundleID {
+    if (!self.isExpandingToFullscreen || _fullscreenHandoffFinished || !bundleID.length) return;
+
+    // 极少数自定义 Scene 需先释放以便目标 App 回到主 Scene；绝大多数自然 Scene 保持 _UIContextLayerHostView 实时显示直至真实全屏 App 就位
+    if (self.isCustomScene) {
+        _skipBackgroundSceneOnRelease = YES;
+        [self hostApplication:nil];
+    }
+
+    HFLaunchAppFullscreenWithoutAnimation(bundleID);
+
+    // 若该 App 原本就已是前台最顶层，frontDisplayDidChange: 不会再次触发，主动校验一次
+    UIApplication *sbApp = [UIApplication sharedApplication];
+    if ([sbApp respondsToSelector:@selector(_accessibilityFrontMostApplication)]) {
+        id frontApp = [sbApp _accessibilityFrontMostApplication];
+        NSString *frontBid = (frontApp && [frontApp respondsToSelector:@selector(bundleIdentifier)])
+            ? [frontApp bundleIdentifier] : nil;
+        if ([frontBid isEqualToString:bundleID]) {
+            _fullscreenAppFrontReady = YES;
+            [self _tryCompleteFullscreenHandoffIfReady];
+        }
+    }
+}
+
+- (void)_expandToFullscreen {
+    if (self.isExpandingToFullscreen) return;
+    [self _hidePillImmediately];
+    [self _cancelMiniDoubleTapOverlay];
+    NSString *bundleID = [self.hostedBundleID copy];
+    HFLog(@"_expandToFullscreen: returning to fullscreen for %@ (customAnim=%d)", bundleID, g_fullscreenExpandAnim);
+
+    if (!g_fullscreenExpandAnim || !bundleID.length) {
+        // 旧版逻辑：先关闭小窗，再由系统默认动画打开全屏应用
+        _skipBackgroundSceneOnRelease = YES;
+        [self hostApplication:nil];
+        [self switchToState:HyperFloatingStateHidden animated:YES];
+
+        if (bundleID.length > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.28 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIApplication *app = [UIApplication sharedApplication];
+                if ([app respondsToSelector:@selector(launchApplicationWithIdentifier:suspended:)]) {
+                    [app launchApplicationWithIdentifier:bundleID suspended:NO];
+                }
+            });
+        }
+        return;
+    }
+
+    self.isExpandingToFullscreen = YES;
+    self.expandingFullscreenBundleID = bundleID;
+    _fullscreenHandoffFinished = NO;
+    _fullscreenVisualReady = NO;
+    _fullscreenAppFrontReady = NO;
+
+    [self _cancelCornerArcsTimer];
+    [self _cancelShellOutlineTimer];
+    [self _clearFullscreenKeyboardViews];
+    [self setWindowFocusedForAssertions:NO];
+    _panGesture.enabled = NO;
+    _tapGesture.enabled = NO;
+    _longPressGesture.enabled = NO;
+    self.view.userInteractionEnabled = NO;
+
+    // 动画期间窗口降级至系统状态栏（StatusBar=1000）、其他小窗（StatusBar+500）与侧边栏（StatusBar+900）之下，
+    // 让原生系统状态栏全程保持在最上方立即可见，绝不遮挡其他小窗，也不出现状态栏延迟淡入
+    if (self.view.window) {
+        self.view.window.windowLevel = UIWindowLevelNormal + 500.0;
+    }
+
+    // 仅当存在非恒等缩放/位移 transform（如底部横条下拉形变）时才先归一化；
+    // 迷你小窗双击中途打断时保留 UIKit 叠加弹簧动画的实时速度向量，实现真正的一镜到底无缝接力！
+    BOOL hasNonIdentityTransform = !CGAffineTransformIsIdentity(self.windowWrapperView.transform);
+    if (hasNonIdentityTransform) {
+        CALayer *presLayer = self.windowWrapperView.layer.presentationLayer;
+        CGRect startVisualFrame = presLayer ? presLayer.frame : self.windowWrapperView.frame;
+        if (CGRectIsEmpty(startVisualFrame) || startVisualFrame.size.width < 10.0 || startVisualFrame.size.height < 10.0) {
+            startVisualFrame = self.windowWrapperView.frame;
+        }
+        CALayer *blurPres = self.containerBlurView.layer.presentationLayer;
+        CGFloat startCornerRadius = blurPres ? blurPres.cornerRadius : self.containerBlurView.layer.cornerRadius;
+
+        HFRemoveAllLayerAnimationsRecursively(self.windowWrapperView);
+
+        [UIView performWithoutAnimation:^{
+            self.windowWrapperView.transform = CGAffineTransformIdentity;
+            self.windowWrapperView.bounds = CGRectMake(0.0, 0.0, startVisualFrame.size.width, startVisualFrame.size.height);
+            self.windowWrapperView.center = CGPointMake(CGRectGetMidX(startVisualFrame), CGRectGetMidY(startVisualFrame));
+            self.windowWrapperView.alpha = 1.0;
+            self.containerBlurView.frame = self.windowWrapperView.bounds;
+            self.containerBlurView.contentView.frame = self.containerBlurView.bounds;
+            self.contentView.frame = self.containerBlurView.contentView.bounds;
+            self.containerBlurView.layer.cornerRadius = startCornerRadius;
+            if (@available(iOS 13.0, *)) {
+                self.containerBlurView.layer.cornerCurve = kCACornerCurveContinuous;
+            }
+            self.headerHandleBar.bounds = CGRectMake(0.0, 0.0, 40.0, 5.0);
+            self.headerHandleBar.center = CGPointMake(startVisualFrame.size.width * 0.5, 12.5);
+            CGFloat startBottomW = MIN(64.0, MAX(44.0, startVisualFrame.size.width * 0.22));
+            self.bottomHandleBar.transform = CGAffineTransformIdentity;
+            self.bottomHandleBar.bounds = CGRectMake(0.0, 0.0, startBottomW, 4.5);
+            self.bottomHandleBar.center = CGPointMake(startVisualFrame.size.width * 0.5, startVisualFrame.size.height - 7.0);
+            [self.windowWrapperView setNeedsLayout];
+            [self.windowWrapperView layoutIfNeeded];
+            [self.containerBlurView setNeedsLayout];
+            [self.containerBlurView layoutIfNeeded];
+            [self syncSceneFrame];
+        }];
+    } else if (@available(iOS 13.0, *)) {
+        self.containerBlurView.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+
+    // 底层轻微暗化遮罩（同处 StatusBar+100 窗口内，绝不覆盖其他小窗与侧边栏）
+    [_fullscreenExpandBackdropView removeFromSuperview];
+    UIView *backdrop = [[UIView alloc] initWithFrame:self.view.bounds];
+    backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    backdrop.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.22];
+    backdrop.alpha = 0.0;
+    backdrop.userInteractionEnabled = NO;
+    [self.view insertSubview:backdrop belowSubview:self.windowWrapperView];
+    _fullscreenExpandBackdropView = backdrop;
+
+    CGRect vpBounds = self.view.bounds;
+    if (CGRectIsEmpty(vpBounds) || vpBounds.size.width < 10.0 || vpBounds.size.height < 10.0) {
+        vpBounds = [self hyperPhysicalScreenBounds];
+    }
+    CGPoint targetCenter = CGPointMake(vpBounds.size.width * 0.5, vpBounds.size.height * 0.5);
+
+    CGRect logicalBounds = [self hyperLogicalScreenBounds];
+    CGFloat shortSide = MAX(1.0, logicalBounds.size.width);
+    CGFloat longSide  = MAX(1.0, logicalBounds.size.height);
+    UIInterfaceOrientation sceneOri = [self hostedSceneInterfaceOrientation];
+    BOOL isSceneLandscape = UIInterfaceOrientationIsLandscape(sceneOri);
+    BOOL isViewportLandscape = (vpBounds.size.width > vpBounds.size.height);
+    BOOL orientationMismatch = (isViewportLandscape != isSceneLandscape);
+
+    CGRect targetBounds;
+    CGFloat targetRotation = 0.0;
+    if (orientationMismatch) {
+        CGFloat visW = isSceneLandscape ? longSide : shortSide;
+        CGFloat visH = isSceneLandscape ? shortSide : longSide;
+        targetBounds = CGRectMake(0.0, 0.0, visW, visH);
+        targetRotation = HFExpandRotationAngleForOrientation(sceneOri) - HFExpandRotationAngleForOrientation(self.hyperInterfaceOrientation);
+        while (targetRotation > M_PI) targetRotation -= 2.0 * M_PI;
+        while (targetRotation < -M_PI) targetRotation += 2.0 * M_PI;
+    } else {
+        targetBounds = CGRectMake(0.0, 0.0, vpBounds.size.width, vpBounds.size.height);
+        targetRotation = 0.0;
+    }
+
+    CGFloat targetCornerRadius = HFDeviceDisplayCornerRadius();
+    CGFloat targetBottomW = MIN(64.0, MAX(44.0, targetBounds.size.width * 0.22));
+
+    __weak typeof(self) weakSelf = self;
+
+    // 1. 浮窗装饰元素（顶部横条、底部横条、外框、底角弧线）快速柔和淡出，同时几何位置严格居中跟随
+    [UIView animateWithDuration:0.14
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.shellOutlineView.alpha = 0.0;
+        strongSelf.headerHandleBar.alpha = 0.0;
+        strongSelf.bottomHandleBar.alpha = 0.0;
+        strongSelf.bottomLeftArcView.alpha = 0.0;
+        strongSelf.bottomRightArcView.alpha = 0.0;
+    } completion:nil];
+
+    // 2. 主体采用 UIKit 叠加临界阻尼弹簧（BeginFromCurrentState 自动继承双击迷你小窗在途动量，一镜到底无停顿）
+    [UIView animateWithDuration:0.38
+                          delay:0.0
+         usingSpringWithDamping:0.96
+          initialSpringVelocity:0.0
+                        options:(UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.windowWrapperView.bounds = targetBounds;
+        strongSelf.windowWrapperView.center = targetCenter;
+        strongSelf.windowWrapperView.transform = (fabs(targetRotation) > 0.001)
+            ? CGAffineTransformMakeRotation(targetRotation)
+            : CGAffineTransformIdentity;
+        strongSelf.windowWrapperView.alpha = 1.0;
+        strongSelf.windowWrapperView.layer.shadowOpacity = 0.0;
+
+        strongSelf.containerBlurView.frame = targetBounds;
+        strongSelf.containerBlurView.contentView.frame = targetBounds;
+        strongSelf.containerBlurView.layer.cornerRadius = targetCornerRadius;
+        strongSelf.containerBlurView.layer.shadowOpacity = 0.0;
+        strongSelf.containerBlurView.layer.borderWidth = 0.0;
+        strongSelf.contentView.frame = targetBounds;
+
+        // 顶部小药丸与底部横条在淡出期间严格居中跟随窗口边缘，绝不偏移或乱飞
+        strongSelf.headerHandleBar.bounds = CGRectMake(0.0, 0.0, 40.0, 5.0);
+        strongSelf.headerHandleBar.center = CGPointMake(targetBounds.size.width * 0.5, 12.5);
+        strongSelf.bottomHandleBar.bounds = CGRectMake(0.0, 0.0, targetBottomW, 4.5);
+        strongSelf.bottomHandleBar.center = CGPointMake(targetBounds.size.width * 0.5, targetBounds.size.height - 9.0);
+        strongSelf.bottomHandleBar.transform = CGAffineTransformIdentity;
+
+        [strongSelf.windowWrapperView layoutIfNeeded];
+        [strongSelf.containerBlurView layoutIfNeeded];
+
+        if (strongSelf.hostedView && strongSelf.hostedView.superview == strongSelf.contentView) {
+            strongSelf.hostedView.center = CGPointMake(targetBounds.size.width * 0.5, targetBounds.size.height * 0.5);
+            strongSelf.hostedView.transform = CGAffineTransformIdentity;
+        }
+        if (strongSelf.appIconView && strongSelf.appIconView.alpha > 0.01) {
+            CGFloat iconSz = 76.0;
+            strongSelf.appIconView.frame = CGRectMake((targetBounds.size.width - iconSz) * 0.5,
+                                                      (targetBounds.size.height - iconSz) * 0.5,
+                                                      iconSz, iconSz);
+            strongSelf.appIconView.layer.cornerRadius = iconSz * 0.22;
+        }
+
+        backdrop.alpha = 1.0;
+    } completion:nil];
+
+    // 3. 并行静默拉起与无痕接管（不等 CASpringAnimation 尾部 0.7s+ 数学收敛才切前台）：
+    //    - t=0.22s：窗口已覆盖绝大部分屏幕时，在底层静默无动画拉起真实全屏 App（同时实时 hostedView 保持显示不黑屏）
+    //    - t=0.33s：视觉已完全撑满全屏，若真实 App 已就位则瞬间 0 延迟交接（可立即上滑退出、无二次加载/闪暗）
+    //    - t=0.58s：兜底安全释放
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf _triggerSilentFullscreenLaunchForBundleID:bundleID];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.33 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_fullscreenHandoffFinished) return;
+        strongSelf->_fullscreenVisualReady = YES;
+        [strongSelf _tryCompleteFullscreenHandoffIfReady];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.58 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf _finishAndRemoveFullscreenExpandWindow];
+    });
 }
 
 - (void)_pillCloseTapped:(id)sender {
@@ -3795,9 +4105,11 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
         if (translation.y >= 48.0 || velocity.y > 500.0) {
             [self _setShellOutlineVisible:NO animated:NO];
-            _windowWrapperView.transform = CGAffineTransformIdentity;
-            _windowWrapperView.alpha = 1.0;
-            _bottomHandleBar.transform = CGAffineTransformIdentity;
+            if (!g_fullscreenExpandAnim) {
+                _windowWrapperView.transform = CGAffineTransformIdentity;
+                _windowWrapperView.alpha = 1.0;
+                _bottomHandleBar.transform = CGAffineTransformIdentity;
+            }
             [self _expandToFullscreen];
             return;
         }
