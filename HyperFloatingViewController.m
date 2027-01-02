@@ -2432,6 +2432,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         }
 
         [self.view layoutIfNeeded];
+        [self.windowWrapperView layoutIfNeeded];
+        [self.containerBlurView layoutIfNeeded];
         [self syncSceneFrame];
     };
 
@@ -3062,11 +3064,19 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     CGFloat topSafe = isViewportLandscape ? 12.0 : 54.0;
     CGFloat bottomSafe = isViewportLandscape ? 12.0 : 45.0;
 
-    // 把视觉上的 transform 折叠回真实的 frame，防止弹簧过渡跳帧
-    CGRect currentVisualFrame = self.windowWrapperView.frame;
-    self.windowWrapperView.transform = CGAffineTransformIdentity;
-    self.windowWrapperView.frame = currentVisualFrame;
-    self.windowWrapperView.alpha = 1.0;
+    // 把视觉上的 transform 折叠回真实的 frame，并立刻同步内部 hostedView 缩放与中心，防止弹簧过渡首帧内部画面突然放大再缩小
+    __block CGRect currentVisualFrame = CGRectZero;
+    [UIView performWithoutAnimation:^{
+        currentVisualFrame = self.windowWrapperView.frame;
+        self.windowWrapperView.transform = CGAffineTransformIdentity;
+        self.windowWrapperView.frame = currentVisualFrame;
+        self.windowWrapperView.alpha = 1.0;
+        self.headerHandleBar.frame = CGRectMake((currentVisualFrame.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
+        self.bottomHandleBar.center = CGPointMake(currentVisualFrame.size.width * 0.5, currentVisualFrame.size.height - 7.0);
+        [self.windowWrapperView layoutIfNeeded];
+        [self.containerBlurView layoutIfNeeded];
+        [self syncSceneFrame];
+    }];
 
     CGRect mini = self.miniFrame;
     mini.origin.x = isLeft ? 12.0 : (screenW - mini.size.width - 12.0);
@@ -3104,6 +3114,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         [self _layoutBottomChromeForFrame:mini expanded:NO];
         [self _updateTouchZonesForSize:mini.size expanded:NO];
         [self.view layoutIfNeeded];
+        [self.windowWrapperView layoutIfNeeded];
+        [self.containerBlurView layoutIfNeeded];
         [self syncSceneFrame];
     } completion:nil];
 
@@ -3605,7 +3617,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         if (_panMode == HyperPanModeBottomBar) {
             // 底部居中横条：
             // - 向下拉：微放大预览全屏，过阈值震动
-            // - 向上慢拖：带阻尼轻轻上移并微微缩小（约 0.88x），拉过 55pt 且速度平缓即震动亮起白边（无需拖到顶角），松手就近贴靠左右边缘
+            // - 向上拖：渐进阻尼平滑缩小并上移（越过挂起阈值后持续加强阻尼继续缩小，消除硬停顿手感），拉过 55pt 且速度平缓即震动亮起白边，松手就近贴靠左右边缘
             self.bottomLeftArcView.alpha = 0.0;
             self.bottomRightArcView.alpha = 0.0;
 
@@ -3632,18 +3644,20 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
                 }
             } else {
                 CGFloat upDist = -translation.y;
-                CGFloat progress = MIN(upDist / 120.0, 1.0);
-                // 还原小米慢拖手感：窗口轻微缩小至约 0.88x，横向位移按 progress 连续平滑过渡，彻底消除越过 y=0 时的左右瞬移
-                CGFloat scale = 1.0 - progress * 0.12;
-                CGFloat shiftX = translation.x * 0.30 * progress;
-                CGFloat shiftY = -MIN(upDist * 0.45, 72.0);
+                CGFloat horizBlend = MIN(upDist / 120.0, 1.0);
+                // 渐进橡皮筋阻尼：正常上拉与慢拉挂起均生效（含禁用快速上滑关闭开关开启时），
+                // 越过挂起区/亮起 PP 壳后不锁死，而是加强阻尼继续缩小与上移；横向位移按 horizBlend 连续过渡消除 y=0 瞬移
+                CGFloat scaleDamp = upDist / (upDist + 240.0);
+                CGFloat scale = 1.0 - 0.36 * scaleDamp;
+                CGFloat shiftX = translation.x * 0.30 * horizBlend;
+                CGFloat shiftY = -150.0 * (upDist / (upDist + 220.0));
 
                 _windowWrapperView.transform = CGAffineTransformConcat(
                     CGAffineTransformMakeScale(scale, scale),
                     CGAffineTransformMakeTranslation(shiftX, shiftY)
                 );
                 _windowWrapperView.alpha = 1.0;
-                _bottomHandleBar.transform = CGAffineTransformMakeScale(MAX(0.80, 1.18 - progress * 0.30), 1.1);
+                _bottomHandleBar.transform = CGAffineTransformMakeScale(1.18 - 0.50 * scaleDamp, 1.1);
 
                 // 慢拖过 55pt 且垂直速度平缓（< 320）-> 未松手即亮起白边并震动，准备就近挂起
                 if (!_hangUpArmed && upDist >= 55.0 && fabs(velocity.y) < 320.0) {
@@ -3799,9 +3813,15 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             }
             [_actionHaptic impactOccurredWithIntensity:0.95];
             [self _setShellOutlineVisible:NO animated:NO];
-            CGRect visualFrame = self.windowWrapperView.frame;
-            self.windowWrapperView.transform = CGAffineTransformIdentity;
-            self.windowWrapperView.frame = visualFrame;
+            [UIView performWithoutAnimation:^{
+                CGRect visualFrame = self.windowWrapperView.frame;
+                self.windowWrapperView.transform = CGAffineTransformIdentity;
+                self.windowWrapperView.frame = visualFrame;
+                self.bottomHandleBar.center = CGPointMake(visualFrame.size.width * 0.5, visualFrame.size.height - 7.0);
+                [self.windowWrapperView layoutIfNeeded];
+                [self.containerBlurView layoutIfNeeded];
+                [self syncSceneFrame];
+            }];
 
             CGPoint startCenter = self.windowWrapperView.center;
             if (g_newSwipeUpCloseAnim) {
@@ -4086,6 +4106,8 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         }
 
         [self.view layoutIfNeeded];
+        [self.windowWrapperView layoutIfNeeded];
+        [self.containerBlurView layoutIfNeeded];
         [self syncSceneFrame];
     } completion:nil];
 
