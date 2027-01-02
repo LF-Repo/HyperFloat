@@ -582,7 +582,7 @@
 - (void)applyInterfaceOrientation:(UIInterfaceOrientation)orientation duration:(NSTimeInterval)duration force:(BOOL)force {
     _currentOrientation = orientation;
     for (HyperFloatingWindow *w in [_windows copy]) {
-        if (!w || w.isHidden) continue;
+        if (!w || w.isHidden || w.hyperVC.isExpandingToFullscreen) continue;
         [w applyInterfaceOrientation:orientation duration:duration force:force];
     }
 }

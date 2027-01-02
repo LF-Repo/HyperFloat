@@ -263,6 +263,7 @@ static CGFloat HFRotationAngleForOrientation(UIInterfaceOrientation orientation)
 
 - (BOOL)applyInterfaceOrientation:(UIInterfaceOrientation)orientation duration:(NSTimeInterval)duration force:(BOOL)force {
     if (!HFValidOrientation(orientation)) return NO;
+    if (self.hyperVC.isExpandingToFullscreen) return NO;
     BOOL changed = (self.hyperInterfaceOrientation != orientation);
     if (!force && !changed) {
         [self _applyTransformAndBoundsForOrientation:orientation];
