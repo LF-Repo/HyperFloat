@@ -43,6 +43,7 @@ BOOL g_keepWindowInNC = YES;
 BOOL g_keepWindowInCC = YES;
 BOOL g_freeResizeEnabled = YES;
 BOOL g_keyboardInWindowEnabled = NO;
+BOOL g_keyboardForceStretchEnabled = NO;
 BOOL g_newSwipeUpCloseAnim = YES;
 BOOL g_fullscreenExpandAnim = YES;
 NSInteger g_sidebarAppearanceMode = 0;

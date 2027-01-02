@@ -682,13 +682,114 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     self.fullscreenKeyboardContainer.hidden = YES;
 }
 
+static CGFloat HFKeyboardRotationAngleForOrientation(UIInterfaceOrientation orientation) {
+    switch (orientation) {
+        case UIInterfaceOrientationLandscapeRight:
+            return (CGFloat)M_PI_2;
+        case UIInterfaceOrientationLandscapeLeft:
+            return (CGFloat)(-M_PI_2);
+        case UIInterfaceOrientationPortraitUpsideDown:
+            return (CGFloat)M_PI;
+        case UIInterfaceOrientationPortrait:
+        default:
+            return 0.0;
+    }
+}
+
+/**
+ * 独立计算全屏键盘宿主容器的几何与旋转补偿（完全不触碰小窗/窗口横屏逻辑）：
+ * 真机实测 _UIKeyboardLayerHostView 内部始终以物理竖屏尺寸 (shortSide × longSide) 渲染，
+ * 且键盘内容已按小窗 App 自身方向 (hostedOri) 预旋转在画布边缘。
+ * - 双竖屏 / 双横屏：反向抵消 hostedOri 旋转角，1:1 居中摆正于屏幕底部全宽显示；
+ * - 主竖 + 小窗横：旋转摆正后按竖屏宽度等宽贴底，并适度拉高纵向比例保证按键可点按；
+ * - 主横 + 小窗竖：保持竖屏键盘正向，按 0.80 比例贴底居中显示于横屏内，避免掉出屏幕外。
+ */
+- (void)_layoutFullscreenKeyboardContainer {
+    UIView *container = self.fullscreenKeyboardContainer;
+    if (!container) return;
+
+    CGSize viewSize = self.view.bounds.size;
+    if (viewSize.width <= 1.0 || viewSize.height <= 1.0) return;
+
+    CGRect logical = [self hyperLogicalScreenBounds];
+    CGFloat shortSide = MIN(logical.size.width, logical.size.height);
+    CGFloat longSide  = MAX(logical.size.width, logical.size.height);
+    if (shortSide <= 1.0 || longSide <= 1.0) {
+        shortSide = MIN(viewSize.width, viewSize.height);
+        longSide  = MAX(viewSize.width, viewSize.height);
+    }
+
+    BOOL isViewportLandscape = (viewSize.width > viewSize.height);
+    UIInterfaceOrientation hostedOri = [self hostedSceneInterfaceOrientation];
+    BOOL isHostedLandscape = UIInterfaceOrientationIsLandscape(hostedOri);
+    CGFloat rotAngle = -HFKeyboardRotationAngleForOrientation(hostedOri);
+
+    CGRect portraitBounds = CGRectMake(0.0, 0.0, shortSide, longSide);
+    CGFloat scaleX = 1.0;
+    CGFloat scaleY = 1.0;
+    CGPoint targetCenter = CGPointMake(viewSize.width * 0.5, viewSize.height * 0.5);
+
+    if (!isViewportLandscape && isHostedLandscape) {
+        // 主 App 竖屏 + 小窗横屏：横屏键盘画布旋转摆正后为 longSide × shortSide，
+        // 裁剪两侧约 12.5% 安全区空白并居中放大至竖屏全宽，纵向拉伸至接近原生竖屏键盘高度，
+        // 以视觉底边居中对齐并抬高 bottomLift 补偿竖屏底部 Home 条/小地球区域
+        CGFloat baseScaleX = viewSize.width / longSide;
+        CGFloat baseScaleY = MIN(1.0, baseScaleX * 1.55);
+        scaleX = baseScaleX * 1.333;
+        scaleY = baseScaleY * 1.888;
+        CGFloat bottomLift = (self.view.safeAreaInsets.bottom > 0.0) ? 47.1 : 0.0;
+        CGFloat offsetX = 0.0;
+        targetCenter = CGPointMake(viewSize.width * 0.5 + offsetX,
+                                   viewSize.height - bottomLift - (shortSide * 0.5) * scaleY);
+    } else if (isViewportLandscape && !isHostedLandscape) {
+        // 主 App 横屏 + 小窗竖屏：竖屏键盘画布为 shortSide × longSide，适度缩放后贴底居中防止超出屏幕底部
+        scaleX = 0.80;
+        scaleY = 0.80;
+        targetCenter = CGPointMake(viewSize.width * 0.5, viewSize.height - (longSide * 0.5) * scaleY);
+    }
+
+    CGAffineTransform targetTransform = CGAffineTransformConcat(
+        CGAffineTransformMakeRotation(rotAngle),
+        CGAffineTransformMakeScale(scaleX, scaleY)
+    );
+
+    if (!CGSizeEqualToSize(container.bounds.size, portraitBounds.size)) {
+        container.bounds = portraitBounds;
+    }
+    if (!CGPointEqualToPoint(container.center, targetCenter)) {
+        container.center = targetCenter;
+    }
+    if (!CGAffineTransformEqualToTransform(container.transform, targetTransform)) {
+        container.transform = targetTransform;
+    }
+    for (UIView *kbdView in container.subviews) {
+        if (!CGRectEqualToRect(kbdView.frame, portraitBounds)) {
+            kbdView.frame = portraitBounds;
+        }
+    }
+}
+
+- (BOOL)_shouldKeepKeyboardInWindow {
+    if (g_keyboardInWindowEnabled) return YES;
+    // 仅在「主 App 竖屏 + 小窗横屏」且未开启「输入法强制拉伸」时，回退为小窗内显示输入法
+    if (!g_keyboardForceStretchEnabled) {
+        CGRect vp = [self hyperPhysicalScreenBounds];
+        BOOL isViewportLandscape = (vp.size.width > vp.size.height);
+        BOOL isHostedLandscape = [self isHostedSceneLandscape];
+        if (!isViewportLandscape && isHostedLandscape) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 - (void)_updateFullscreenKeyboardVisibility {
-    BOOL shouldShow = (!g_keyboardInWindowEnabled &&
+    BOOL shouldShow = (![self _shouldKeepKeyboardInWindow] &&
                        _currentState == HyperFloatingStateExpanded &&
                        self.fullscreenKeyboardContainer.subviews.count > 0);
     self.fullscreenKeyboardContainer.hidden = !shouldShow;
     if (shouldShow) {
-        self.fullscreenKeyboardContainer.frame = self.view.bounds;
+        [self _layoutFullscreenKeyboardContainer];
         [self.view bringSubviewToFront:self.fullscreenKeyboardContainer];
     }
 }
@@ -1180,7 +1281,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     // 全屏大尺寸输入法宿主容器（默认关闭「输入法在小窗内显示」时，以 1:1 全屏尺寸置顶承载键盘图层）
     _fullscreenKeyboardContainer = [[HFFullscreenKeyboardContainerView alloc] initWithFrame:self.view.bounds];
-    _fullscreenKeyboardContainer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _fullscreenKeyboardContainer.autoresizingMask = UIViewAutoresizingNone;
     _fullscreenKeyboardContainer.backgroundColor = [UIColor clearColor];
     _fullscreenKeyboardContainer.clipsToBounds = NO;
     _fullscreenKeyboardContainer.hidden = YES;
@@ -1529,6 +1630,7 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
 
     NSMutableArray<UIView *> *kbdViews = [NSMutableArray array];
     BOOL foundAnyKeyboardLayer = NO;
+    BOOL keepKeyboardInWindow = [self _shouldKeepKeyboardInWindow];
     CGRect screenBounds = [UIScreen mainScreen].bounds;
 
     Class contextHostCls  = NSClassFromString(@"_UIContextLayerHostView");
@@ -1567,15 +1669,21 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
             }
 
             if (layerHost) {
-                if (isAnyKeyboardLayer && !g_keyboardInWindowEnabled) {
+                if (isAnyKeyboardLayer && !keepKeyboardInWindow) {
                     layerHost.frame = screenBounds;
-                    layerHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                    layerHost.autoresizingMask = UIViewAutoresizingNone;
                     layerHost.clipsToBounds = NO;
                     [kbdViews addObject:layerHost];
                 } else {
-                    layerHost.frame = container.bounds;
-                    layerHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-                    layerHost.clipsToBounds = YES;
+                    if (isAnyKeyboardLayer) {
+                        objc_setAssociatedObject(layerHost, "hfInWindowKeyboardLayer", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        layerHost.autoresizingMask = UIViewAutoresizingNone;
+                        layerHost.clipsToBounds = NO;
+                    } else {
+                        layerHost.frame = container.bounds;
+                        layerHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                        layerHost.clipsToBounds = YES;
+                    }
                     [container addSubview:layerHost];
                 }
             }
@@ -1686,13 +1794,12 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     [self.contentView addSubview:hostView];
     [self.contentView sendSubviewToBack:hostView];
 
-    if (!isPresenter && !g_keyboardInWindowEnabled && keyboardViews.count > 0) {
-        self.fullscreenKeyboardContainer.frame = self.view.bounds;
+    if (!isPresenter && ![self _shouldKeepKeyboardInWindow] && keyboardViews.count > 0) {
         for (UIView *kbdView in keyboardViews) {
-            kbdView.frame = self.fullscreenKeyboardContainer.bounds;
-            kbdView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            kbdView.autoresizingMask = UIViewAutoresizingNone;
             [self.fullscreenKeyboardContainer addSubview:kbdView];
         }
+        [self _layoutFullscreenKeyboardContainer];
     }
 
     self.hostedView = hostView;
@@ -2260,8 +2367,21 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     if (!CGSizeEqualToSize(self.hostedView.bounds.size, bufferBounds.size)) {
         self.hostedView.bounds = bufferBounds;
     }
+    CGRect portraitKbdBounds = CGRectMake(0.0, 0.0, shortSide, longSide);
+    CGPoint bufferCenter = CGPointMake(visW * 0.5, visH * 0.5);
+    CGAffineTransform inWindowKbdTransform = CGAffineTransformMakeRotation(-HFKeyboardRotationAngleForOrientation(sceneOri));
     for (UIView *sub in self.hostedView.subviews) {
-        if (!CGRectEqualToRect(sub.frame, bufferBounds)) {
+        if ([objc_getAssociatedObject(sub, "hfInWindowKeyboardLayer") boolValue]) {
+            if (!CGSizeEqualToSize(sub.bounds.size, portraitKbdBounds.size)) {
+                sub.bounds = portraitKbdBounds;
+            }
+            if (!CGPointEqualToPoint(sub.center, bufferCenter)) {
+                sub.center = bufferCenter;
+            }
+            if (!CGAffineTransformEqualToTransform(sub.transform, inWindowKbdTransform)) {
+                sub.transform = inWindowKbdTransform;
+            }
+        } else if (!CGRectEqualToRect(sub.frame, bufferBounds)) {
             sub.frame = bufferBounds;
         }
     }
@@ -2288,8 +2408,22 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         [self.hostedView.layer setNeedsDisplay];
     }
 
+    if (self.hasActiveKeyboardLayer && !self.isPresenterFallback && self.hostedFBScene) {
+        BOOL wantFullscreenKbd = ![self _shouldKeepKeyboardInWindow];
+        BOOL hasFullscreenKbd = (self.fullscreenKeyboardContainer.subviews.count > 0);
+        if (wantFullscreenKbd != hasFullscreenKbd) {
+            NSArray<UIView *> *kbdViews = nil;
+            BOOL hasKbd = NO;
+            UIView *newHostView = [self fetchHostViewFromScene:self.hostedFBScene keyboardHostViews:&kbdViews hasKeyboardLayer:&hasKbd];
+            if (newHostView && newHostView.subviews.count > 0) {
+                [self injectHostView:newHostView keyboardHostViews:kbdViews hasKeyboardLayer:hasKbd isPresenter:NO];
+                return;
+            }
+        }
+    }
+
     if (self.fullscreenKeyboardContainer && !self.fullscreenKeyboardContainer.hidden) {
-        self.fullscreenKeyboardContainer.frame = self.view.bounds;
+        [self _layoutFullscreenKeyboardContainer];
     }
 }
 

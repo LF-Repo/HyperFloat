@@ -41,6 +41,7 @@ extern BOOL g_keepWindowInNC;
 extern BOOL g_keepWindowInCC;
 extern BOOL g_freeResizeEnabled;
 extern BOOL g_keyboardInWindowEnabled;
+extern BOOL g_keyboardForceStretchEnabled;
 extern BOOL g_newSwipeUpCloseAnim;
 extern BOOL g_fullscreenExpandAnim;
 extern NSInteger g_sidebarAppearanceMode;    // 0=自动, 1=浅色, 2=深色
@@ -185,6 +186,7 @@ static inline void HFReloadPreferences(void) {
     g_keepWindowInCC            = HFPrefBool(prefs,  HF_KEY_KEEP_IN_CC,          YES);
     g_freeResizeEnabled         = HFPrefBool(prefs,  HF_KEY_FREE_RESIZE,         YES);
     g_keyboardInWindowEnabled   = HFPrefBool(prefs,  HF_KEY_KEYBOARD_IN_WINDOW,  NO);
+    g_keyboardForceStretchEnabled = g_keyboardInWindowEnabled ? NO : HFPrefBool(prefs, HF_KEY_KEYBOARD_FORCE_STRETCH, NO);
     g_newSwipeUpCloseAnim       = HFPrefBool(prefs,  HF_KEY_NEW_SWIPE_UP_CLOSE_ANIM, YES);
     g_fullscreenExpandAnim      = HFPrefBool(prefs,  HF_KEY_FULLSCREEN_EXPAND_ANIM,  YES);
     g_sidebarAppearanceMode     = HFPrefInt(prefs,   HF_KEY_SIDEBAR_APPEARANCE_MODE, 0, 0, 2);

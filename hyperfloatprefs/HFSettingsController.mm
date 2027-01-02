@@ -253,13 +253,17 @@ static NSString *HFTitleForSettings(void) { return @"HyperFloat"; }
             cell.hfSymbolView.tintColor = UIColor.secondaryLabelColor;
         }
     } else if (row[@"hfToggle"]) {
+        BOOL isDisabled = [row[@"hfDisabled"] boolValue];
         cell.hfToggle = [UISwitch new];
         cell.hfToggle.onTintColor = HFBlue();
         cell.hfToggle.on = [row[@"hfToggle"] boolValue];
+        cell.hfToggle.enabled = !isDisabled;
         cell.hfToggle.accessibilityLabel = row[@"title"];
         [cell.hfToggle addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
         objc_setAssociatedObject(cell.hfToggle, "hfPrefKey", row[@"hfPrefKey"], OBJC_ASSOCIATION_COPY_NONATOMIC);
         [cell.contentView addSubview:cell.hfToggle];
+        cell.contentView.alpha = isDisabled ? 0.45 : 1.0;
+        cell.userInteractionEnabled = !isDisabled;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else if (row[@"hfSlider"]) {
         UISlider *slider = [UISlider new];
@@ -1133,10 +1137,17 @@ static NSString *HFAppearanceModeLabel(NSInteger mode) {
     rowFreeResize[@"hfToggle"] = @([p[HF_KEY_FREE_RESIZE] boolValue]);
     rowFreeResize[@"hfPrefKey"] = HF_KEY_FREE_RESIZE;
 
+    BOOL kbdInWindowOn = [p[HF_KEY_KEYBOARD_IN_WINDOW] boolValue];
     NSMutableDictionary *rowKbd = [HFRow(@"kbdInWindow", @"输入法在小窗内显示",
         @"关闭时使用全屏大尺寸键盘，开启后随小窗缩放", @"keyboard", 50, NO, NO) mutableCopy];
-    rowKbd[@"hfToggle"] = @([p[HF_KEY_KEYBOARD_IN_WINDOW] boolValue]);
+    rowKbd[@"hfToggle"] = @(kbdInWindowOn);
     rowKbd[@"hfPrefKey"] = HF_KEY_KEYBOARD_IN_WINDOW;
+
+    NSMutableDictionary *rowKbdForceStretch = [HFRow(@"kbdForceStretch", @"输入法强制拉伸",
+        @"关闭时一些情况输入法仍小窗内显示", @"arrow.up.left.and.arrow.down.right", 50, NO, NO) mutableCopy];
+    rowKbdForceStretch[@"hfToggle"] = @(kbdInWindowOn ? NO : [p[HF_KEY_KEYBOARD_FORCE_STRETCH] boolValue]);
+    rowKbdForceStretch[@"hfPrefKey"] = HF_KEY_KEYBOARD_FORCE_STRETCH;
+    rowKbdForceStretch[@"hfDisabled"] = @(kbdInWindowOn);
 
     NSMutableDictionary *rowNewSwipeUpClose = [HFRow(@"newSwipeUpCloseAnim", @"启用新版小窗上滑关闭动画",
         @"开启后上滑关闭小窗采用惯性缩小渐隐动效", @"arrow.up.circle", 50, NO, NO) mutableCopy];
@@ -1225,7 +1236,7 @@ static NSString *HFAppearanceModeLabel(NSInteger mode) {
     // ── 各分组装配（按新分类整理） ──
     NSArray *windowSec     = @[rowSingle, rowMax, rowFreeResize, rowSide, rowDoubleTapMiniFullscreen, rowDoubleTapMiniInterval, rowDisableBottomQuickClose, rowTapTopSideMini, rowFlingTopCornerMini];
     NSArray *invokeSec     = @[rowSidebar, rowNotifFloat, rowGesture, rowSwitcher, rowIconMenu];
-    NSArray *appearanceSec = @[rowDarkMode, rowCR, rowMW, rowSwitcherIconScale, rowBlur, rowKeepInNC, rowKeepInCC, rowKbd, rowNewSwipeUpClose, rowFullscreenExpandAnim];
+    NSArray *appearanceSec = @[rowDarkMode, rowCR, rowMW, rowSwitcherIconScale, rowBlur, rowKeepInNC, rowKeepInCC, rowKbd, rowKbdForceStretch, rowNewSwipeUpClose, rowFullscreenExpandAnim];
     NSArray *customizeSec  = @[rowTouchZoneMode, rowTouchZones, rowPillEditor];
 
     // ── 兼容性 ──
