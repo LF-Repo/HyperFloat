@@ -1163,9 +1163,10 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
     CGRect iconRect = [slot convertRect:slot.bounds toView:self.view];
     UIImage *iconImg = HFSidebarIconForBundleID(bid);
 
-    // 图标剥离效果：如果当前未打开为小窗，原槽位瞬间空出
+    // 图标剥离效果：如果当前未打开为小窗且并非全屏同应用收缩，原槽位瞬间空出
     BOOL alreadyHosted = [[HyperWindowManager sharedManager] isHostingBundleID:bid];
-    if (!alreadyHosted) {
+    BOOL isFrontmostFullscreen = HFIsBundleIDFrontmostFullscreen(bid);
+    if (!alreadyHosted && !isFrontmostFullscreen) {
         slot.alpha = 0.0;
     }
 

@@ -301,6 +301,7 @@ void HFArmSuppressLaunchAnimationForBundleID(NSString *bundleID, NSTimeInterval 
 void HFClearSuppressLaunchAnimation(void);
 BOOL HFHasPendingFullscreenExpandHandoff(void);
 void HFLaunchAppFullscreenWithoutAnimation(NSString *bundleID);
+void HFGoHomeWithoutAnimation(void);
 BOOL HFIsMainWorkspaceTransactionBusy(void);
 void HFWaitForMainWorkspaceIdleThen(NSTimeInterval maxWait, dispatch_block_t block);
 CFTimeInterval HFLastCornerGestureReleaseTimestamp(void);
@@ -328,6 +329,35 @@ static inline BOOL HFIsPidHosted(pid_t pid) {
         if ([p isEqualToNumber:target]) return YES;
     }
     return NO;
+}
+
+static inline CGFloat HFDeviceDisplayCornerRadius(void) {
+    static CGFloat cached = -1.0;
+    if (cached >= 0.0) return cached;
+    CGFloat radius = 0.0;
+    @try {
+        id val = [[UIScreen mainScreen] valueForKey:@"_displayCornerRadius"];
+        if ([val respondsToSelector:@selector(doubleValue)]) {
+            CGFloat r = (CGFloat)[val doubleValue];
+            if (r > 0.0 && r < 100.0) {
+                radius = r;
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    cached = radius;
+    return cached;
+}
+
+static inline BOOL HFIsBundleIDFrontmostFullscreen(NSString *bundleID) {
+    if (!bundleID.length) return NO;
+    UIApplication *sharedApp = [UIApplication sharedApplication];
+    SEL frontSel = NSSelectorFromString(@"_accessibilityFrontMostApplication");
+    if (![sharedApp respondsToSelector:frontSel]) return NO;
+    id frontApp = ((id (*)(id, SEL))objc_msgSend)(sharedApp, frontSel);
+    SEL bidSel = NSSelectorFromString(@"bundleIdentifier");
+    if (!frontApp || ![frontApp respondsToSelector:bidSel]) return NO;
+    NSString *frontBid = ((NSString *(*)(id, SEL))objc_msgSend)(frontApp, bidSel);
+    return ([frontBid isKindOfClass:[NSString class]] && [frontBid isEqualToString:bundleID]);
 }
 
 // ============================================================================

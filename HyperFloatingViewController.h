@@ -80,6 +80,8 @@
 // 正在执行小窗展开全屏自定义动画与无痕接管
 @property (nonatomic, assign) BOOL isExpandingToFullscreen;
 @property (nonatomic, copy) NSString *expandingFullscreenBundleID;
+// 正在执行全屏收缩至小窗自定义动画（期间降级至状态栏与侧边栏之下）
+@property (nonatomic, assign) BOOL isShrinkingFromFullscreen;
 
 - (CGRect)hyperLogicalScreenBounds;
 - (CGRect)hyperPhysicalScreenBounds;
@@ -89,6 +91,7 @@
 - (void)handleOrientationChange;
 
 - (void)hostApplication:(id)app;
+- (BOOL)fetchHostViewImmediatelyIfReady;
 - (void)switchToState:(HyperFloatingState)state animated:(BOOL)animated;
 - (void)setWindowFocusedForAssertions:(BOOL)focused;
 - (void)syncSceneFrame;

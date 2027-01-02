@@ -1841,6 +1841,20 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     return nil;
 }
 
+- (BOOL)fetchHostViewImmediatelyIfReady {
+    FBScene *scene = self.hostedFBScene;
+    if (!scene) return NO;
+    if (self.hostedView && self.hostedView.superview == self.contentView) return YES;
+    NSArray<UIView *> *kbdViews = nil;
+    BOOL hasKbd = NO;
+    UIView *hostView = [self fetchHostViewFromScene:scene keyboardHostViews:&kbdViews hasKeyboardLayer:&hasKbd];
+    if (hostView && hostView.subviews.count > 0) {
+        [self injectHostView:hostView keyboardHostViews:kbdViews hasKeyboardLayer:hasKbd isPresenter:NO];
+        return YES;
+    }
+    return NO;
+}
+
 - (void)setupHostedScene:(FBScene *)scene isCustom:(BOOL)isCustom maxAttempts:(NSInteger)maxAttempts {
     if (!scene) return;
     self.sceneID = scene.identifier;
@@ -1863,9 +1877,9 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
     self.presenterRetryCount = 0;
     self.isPresenterFallback = NO;
 
-    // 延迟 0.1s（100,000,000 ns）后开始尝试拉取 LayerHostView
+    // 延迟 0.1s（100,000,000 ns）后开始尝试拉取 LayerHostView（若已被同步立即拉取则跳过）
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (self.hostedFBScene != scene) return;
+        if (self.hostedFBScene != scene || self.hostedView != nil) return;
         [self retryFetchHostView:scene maxAttempts:maxAttempts delay:0.15];
     });
 }
@@ -2392,11 +2406,13 @@ typedef NS_ENUM(NSInteger, HyperPanMode) {
         self.windowWrapperView.transform = CGAffineTransformIdentity;
         self.windowWrapperView.frame = targetFrame;
         self.windowWrapperView.alpha = targetAlpha;
+        self.containerBlurView.layer.shadowOpacity = (state == HyperFloatingStateHidden) ? 0.0f : 0.3f;
         [self _setWindowCornerRadius:targetRadius];
 
         self.headerHandleBar.frame = CGRectMake((targetFrame.size.width - 40.0) * 0.5, 10.0, 40.0, 5.0);
-        [self _layoutBottomChromeForFrame:targetFrame expanded:(state == HyperFloatingStateExpanded)];
-        if (deferChromeFadeIn) {
+        if (!deferChromeFadeIn) {
+            [self _layoutBottomChromeForFrame:targetFrame expanded:(state == HyperFloatingStateExpanded)];
+        } else {
             self.bottomHandleBar.alpha = 0.0;
             self.bottomLeftArcView.alpha = 0.0;
             self.bottomRightArcView.alpha = 0.0;
@@ -3276,23 +3292,6 @@ static void HFRemoveAllLayerAnimationsRecursively(UIView *view) {
     for (UIView *sub in view.subviews) {
         HFRemoveAllLayerAnimationsRecursively(sub);
     }
-}
-
-static CGFloat HFDeviceDisplayCornerRadius(void) {
-    static CGFloat cached = -1.0;
-    if (cached >= 0.0) return cached;
-    CGFloat radius = 0.0;
-    @try {
-        id val = [[UIScreen mainScreen] valueForKey:@"_displayCornerRadius"];
-        if ([val respondsToSelector:@selector(doubleValue)]) {
-            CGFloat r = (CGFloat)[val doubleValue];
-            if (r > 0.0 && r < 100.0) {
-                radius = r;
-            }
-        }
-    } @catch (__unused NSException *e) {}
-    cached = radius;
-    return cached;
 }
 
 static CGFloat HFExpandRotationAngleForOrientation(UIInterfaceOrientation orientation) {

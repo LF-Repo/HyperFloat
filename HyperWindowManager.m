@@ -127,7 +127,7 @@
     NSInteger normalIdx = 0;
     for (NSInteger i = 0; i < (NSInteger)_windows.count; i++) {
         HyperFloatingWindow *w = _windows[i];
-        if (w.hyperVC.isExpandingToFullscreen) {
+        if (w.hyperVC.isExpandingToFullscreen || w.hyperVC.isShrinkingFromFullscreen) {
             w.windowLevel = UIWindowLevelNormal + 500.0;
         } else {
             w.windowLevel = baseLevel + normalIdx * 1.0;
@@ -370,6 +370,8 @@
         return existing;
     }
 
+    BOOL isFrontmostFullscreen = HFIsBundleIDFrontmostFullscreen(bid);
+
     // 达到最大小窗上限时，同步以缩小淡出动画优雅关闭最旧小窗
     NSInteger activeBefore = 0;
     for (HyperFloatingWindow *w in _windows) {
@@ -440,6 +442,82 @@
     targetY = MAX(topSafe + 4.0, MIN(targetY, screenH - expH - bottomSafe - 4.0));
     CGRect expFrame = CGRectMake(targetX, targetY, expW, expH);
     vc.expandedFrame = expFrame;
+
+    // 若目标应用当前正处于全屏前台：
+    // 1. 先用实时 hostedView 以全屏尺寸无痕接管画面（降级至状态栏与侧边栏之下，避免遮挡状态栏或闪烁）；
+    // 2. 静默将底层全屏应用退回主屏（不触发系统回桌面图标动画，杜绝应用同时出现两次）；
+    // 3. 随后从全屏尺寸丝滑收缩为目标小窗。
+    if (isFrontmostFullscreen) {
+        HFLog(@"[FullscreenShrink] Sidebar launched current frontmost fullscreen app %@ -> shrinking into floating window", bid);
+        vc.isShrinkingFromFullscreen = YES;
+        window.windowLevel = UIWindowLevelNormal + 500.0;
+
+        if (customIcon) {
+            vc.appIconView.image = customIcon;
+        }
+
+        CGFloat displayCornerRadius = HFDeviceDisplayCornerRadius();
+        [UIView performWithoutAnimation:^{
+            vc.windowWrapperView.transform = CGAffineTransformIdentity;
+            vc.windowWrapperView.frame = bounds;
+            vc.windowWrapperView.alpha = 1.0;
+            vc.containerBlurView.frame = vc.windowWrapperView.bounds;
+            vc.containerBlurView.contentView.frame = vc.containerBlurView.bounds;
+            vc.contentView.frame = vc.containerBlurView.contentView.bounds;
+            vc.containerBlurView.layer.cornerRadius = displayCornerRadius;
+            vc.shellOutlineView.layer.cornerRadius = displayCornerRadius;
+            vc.containerBlurView.layer.borderWidth = 0.0;
+            vc.containerBlurView.layer.shadowOpacity = 0.0f;
+            vc.headerHandleBar.alpha = 0.0;
+            vc.bottomHandleBar.alpha = 0.0;
+            vc.bottomLeftArcView.alpha = 0.0;
+            vc.bottomRightArcView.alpha = 0.0;
+
+            // 全屏前台应用 Scene 与图层已就绪：同步立即拉取实时 hostedView，避免出现全屏毛玻璃+图标闪屏和中途错位
+            [vc fetchHostViewImmediatelyIfReady];
+
+            vc.contentView.alpha = (vc.hostedView != nil) ? 1.0 : 0.0;
+            if (vc.hostedView == nil) {
+                CGFloat iconSize = 76.0;
+                vc.appIconView.frame = CGRectMake((bounds.size.width - iconSize) * 0.5,
+                                                  (bounds.size.height - iconSize) * 0.5,
+                                                  iconSize, iconSize);
+                vc.appIconView.layer.cornerRadius = iconSize * 0.22;
+                vc.appIconView.alpha = 1.0;
+            } else {
+                vc.appIconView.alpha = 0.0;
+            }
+            [vc.windowWrapperView layoutIfNeeded];
+            [vc.containerBlurView layoutIfNeeded];
+            [vc syncSceneFrame];
+        }];
+
+        HFGoHomeWithoutAnimation();
+
+        __weak typeof(self) weakSelf = self;
+        __weak HyperFloatingWindow *weakWin = window;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            __strong HyperFloatingWindow *strongWin = weakWin;
+            if (!strongSelf || !strongWin || strongWin.isHidden || strongWin.hyperVC.isExpandingToFullscreen) return;
+            [strongWin.hyperVC switchToState:HyperFloatingStateExpanded animated:YES];
+            [strongSelf _persistActiveWindowsState];
+
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.38 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) innerSelf = weakSelf;
+                __strong HyperFloatingWindow *innerWin = weakWin;
+                if (!innerSelf || !innerWin) return;
+                innerWin.hyperVC.isShrinkingFromFullscreen = NO;
+                [innerSelf _refreshWindowLevels];
+                if (!innerWin.isHidden && !innerWin.hyperVC.isExpandingToFullscreen) {
+                    [innerSelf bringWindowToFront:innerWin];
+                }
+            });
+        });
+
+        [self _persistActiveWindowsState];
+        return window;
+    }
 
     // 统一复用深浅色自适应「半透明背景 + 居中图标」过渡：
     // - 仅点击侧边栏图标时（!useDropCenter）从图标精确位置飞出展开；

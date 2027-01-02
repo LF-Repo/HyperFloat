@@ -99,6 +99,7 @@ NSMutableDictionary<NSString *, NSNumber *> *g_floatingShowTimestamps = nil;
 
 static NSString *g_hfSuppressLaunchAnimBundleID = nil;
 static CFTimeInterval g_hfSuppressLaunchAnimDeadline = 0.0;
+static CFTimeInterval g_hfSuppressHomeAnimDeadline = 0.0;
 static CFTimeInterval g_hfLastCornerGestureReleaseTs = 0.0;
 
 CFTimeInterval HFLastCornerGestureReleaseTimestamp(void) {
@@ -141,9 +142,10 @@ static id HFValueForKeySafe(id obj, NSString *key) {
 }
 
 static BOOL HFApplySuppressLaunchAnimationIfNeeded(id request) {
-    if (!request || !HFHasPendingFullscreenExpandHandoff()) return NO;
-    NSString *targetBid = g_hfSuppressLaunchAnimBundleID;
-    if (!targetBid.length) return NO;
+    if (!request) return NO;
+    BOOL suppressHome = (g_hfSuppressHomeAnimDeadline > 0.0 && CACurrentMediaTime() <= g_hfSuppressHomeAnimDeadline);
+    BOOL suppressLaunch = HFHasPendingFullscreenExpandHandoff();
+    if (!suppressHome && !suppressLaunch) return NO;
 
     @try {
         id appCtx = HFValueForKeySafe(request, @"applicationContext");
@@ -151,35 +153,46 @@ static BOOL HFApplySuppressLaunchAnimationIfNeeded(id request) {
 
         BOOL matched = NO;
         id actEntity = HFValueForKeySafe(appCtx, @"activatingEntity");
-        if (actEntity) {
-            id app = HFValueForKeySafe(actEntity, @"application");
-            NSString *bid = HFValueForKeySafe(app, @"bundleIdentifier");
-            if (!bid.length) {
-                id sceneEntity = HFValueForKeySafe(actEntity, @"applicationSceneEntity");
-                id sApp = HFValueForKeySafe(sceneEntity, @"application");
-                bid = HFValueForKeySafe(sApp, @"bundleIdentifier");
-            }
-            if ([bid isKindOfClass:[NSString class]] && [bid isEqualToString:targetBid]) {
+        if (suppressHome) {
+            NSString *actClsName = actEntity ? NSStringFromClass([actEntity class]) : nil;
+            if (actClsName && [actClsName containsString:@"HomeScreen"]) {
                 matched = YES;
             }
         }
-        if (!matched) {
-            id entities = HFValueForKeySafe(appCtx, @"applicationSceneEntities");
-            if ([entities isKindOfClass:[NSSet class]]) {
-                for (id entity in (NSSet *)entities) {
-                    id app = HFValueForKeySafe(entity, @"application");
+        if (!matched && suppressLaunch) {
+            NSString *targetBid = g_hfSuppressLaunchAnimBundleID;
+            if (targetBid.length) {
+                if (actEntity) {
+                    id app = HFValueForKeySafe(actEntity, @"application");
                     NSString *bid = HFValueForKeySafe(app, @"bundleIdentifier");
+                    if (!bid.length) {
+                        id sceneEntity = HFValueForKeySafe(actEntity, @"applicationSceneEntity");
+                        id sApp = HFValueForKeySafe(sceneEntity, @"application");
+                        bid = HFValueForKeySafe(sApp, @"bundleIdentifier");
+                    }
                     if ([bid isKindOfClass:[NSString class]] && [bid isEqualToString:targetBid]) {
                         matched = YES;
-                        break;
                     }
                 }
-            }
-        }
-        if (!matched) {
-            id label = HFValueForKeySafe(request, @"eventLabel");
-            if ([label isKindOfClass:[NSString class]] && [(NSString *)label containsString:@"SBFluidSwitcherGesture"]) {
-                matched = YES;
+                if (!matched) {
+                    id entities = HFValueForKeySafe(appCtx, @"applicationSceneEntities");
+                    if ([entities isKindOfClass:[NSSet class]]) {
+                        for (id entity in (NSSet *)entities) {
+                            id app = HFValueForKeySafe(entity, @"application");
+                            NSString *bid = HFValueForKeySafe(app, @"bundleIdentifier");
+                            if ([bid isKindOfClass:[NSString class]] && [bid isEqualToString:targetBid]) {
+                                matched = YES;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!matched) {
+                    id label = HFValueForKeySafe(request, @"eventLabel");
+                    if ([label isKindOfClass:[NSString class]] && [(NSString *)label containsString:@"SBFluidSwitcherGesture"]) {
+                        matched = YES;
+                    }
+                }
             }
         }
         if (!matched) return NO;
@@ -191,11 +204,74 @@ static BOOL HFApplySuppressLaunchAnimationIfNeeded(id request) {
         if ([request respondsToSelector:setAnimDisSel]) {
             ((void (*)(id, SEL, BOOL))objc_msgSend)(request, setAnimDisSel, YES);
         }
-        HFLog(@"[FullscreenExpand] Suppressed system transition animation for %@", targetBid);
+        HFLog(@"[TransitionSuppress] Suppressed system transition animation (home=%d, target=%@)",
+              suppressHome, g_hfSuppressLaunchAnimBundleID ?: @"HomeScreen");
         return YES;
     } @catch (NSException *e) {
-        HFLog(@"[FullscreenExpand] suppress check exception: %@", e);
+        HFLog(@"[TransitionSuppress] suppress check exception: %@", e);
         return NO;
+    }
+}
+
+void HFGoHomeWithoutAnimation(void) {
+    g_hfSuppressHomeAnimDeadline = CACurrentMediaTime() + 1.2;
+    BOOL ok = NO;
+    @try {
+        Class wsClass = NSClassFromString(@"SBMainWorkspace");
+        Class homeEntityClass = NSClassFromString(@"SBHomeScreenEntity");
+        if (wsClass && homeEntityClass) {
+            id ws = [wsClass respondsToSelector:@selector(_instanceIfExists)]
+                ? ((id (*)(id, SEL))objc_msgSend)(wsClass, @selector(_instanceIfExists))
+                : ([wsClass respondsToSelector:@selector(sharedInstance)]
+                    ? ((id (*)(id, SEL))objc_msgSend)(wsClass, @selector(sharedInstance))
+                    : nil);
+            SEL reqSel = NSSelectorFromString(@"requestTransitionWithOptions:builder:validator:");
+            if (ws && [ws respondsToSelector:reqSel]) {
+                id homeEntity = [[homeEntityClass alloc] init];
+                void (^builder)(id) = ^(id request) {
+                    SEL modSel = NSSelectorFromString(@"modifyApplicationContext:");
+                    if ([request respondsToSelector:modSel]) {
+                        void (^ctxBlock)(id) = ^(id ctx) {
+                            SEL setActSel = NSSelectorFromString(@"setActivatingEntity:");
+                            if ([ctx respondsToSelector:setActSel]) {
+                                ((void (*)(id, SEL, id))objc_msgSend)(ctx, setActSel, homeEntity);
+                            }
+                            SEL setAnimDisSel = NSSelectorFromString(@"setAnimationDisabled:");
+                            if ([ctx respondsToSelector:setAnimDisSel]) {
+                                ((void (*)(id, SEL, BOOL))objc_msgSend)(ctx, setAnimDisSel, YES);
+                            }
+                        };
+                        ((void (*)(id, SEL, id))objc_msgSend)(request, modSel, ctxBlock);
+                    }
+                    SEL setAnimDisSel = NSSelectorFromString(@"setAnimationDisabled:");
+                    if ([request respondsToSelector:setAnimDisSel]) {
+                        ((void (*)(id, SEL, BOOL))objc_msgSend)(request, setAnimDisSel, YES);
+                    }
+                };
+                BOOL (^validator)(id) = ^BOOL(id request) {
+                    (void)request;
+                    return YES;
+                };
+                ok = ((BOOL (*)(id, SEL, NSUInteger, id, id))objc_msgSend)(ws, reqSel, 0, builder, validator);
+                HFLog(@"[FullscreenShrink] SBMainWorkspace -> SBHomeScreenEntity (silent) ok=%d", ok);
+            }
+        }
+    } @catch (NSException *e) {
+        HFLog(@"[FullscreenShrink] SBMainWorkspace home transition exception: %@", e);
+    }
+
+    if (!ok) {
+        Class uiControllerClass = NSClassFromString(@"SBUIController");
+        if (uiControllerClass && [uiControllerClass respondsToSelector:@selector(sharedInstance)]) {
+            id controller = ((id (*)(id, SEL))objc_msgSend)(uiControllerClass, @selector(sharedInstance));
+            SEL homeUpSel = NSSelectorFromString(@"handleHomeButtonSinglePressUp");
+            if (controller && [controller respondsToSelector:homeUpSel]) {
+                @try {
+                    ((BOOL (*)(id, SEL))objc_msgSend)(controller, homeUpSel);
+                    HFLog(@"[FullscreenShrink] Fallback SBUIController handleHomeButtonSinglePressUp");
+                } @catch (__unused NSException *e) {}
+            }
+        }
     }
 }
 
