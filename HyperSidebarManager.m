@@ -108,6 +108,7 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
 @interface HyperSidebarWindow : UIWindow
 @property (nonatomic, weak) HyperSidebarViewController *sidebarVC;
 @property (nonatomic, assign) UIInterfaceOrientation sidebarOrientation;
+@property (nonatomic, assign) NSUInteger orientationGeneration;
 - (void)ensureBoundToMainScene;
 - (void)applyInterfaceOrientation:(UIInterfaceOrientation)orientation duration:(NSTimeInterval)duration force:(BOOL)force;
 @end
@@ -258,22 +259,64 @@ static CGFloat HFSidebarRotationAngle(UIInterfaceOrientation orientation) {
         return;
     }
     self.sidebarOrientation = orientation;
+    NSUInteger generation = ++self.orientationGeneration;
 
     void (^apply)(void) = ^{
         [self _applyTransformAndBoundsForOrientation:orientation];
         [self.sidebarVC relayoutForCurrentBounds];
     };
-    if (duration > 0.01 && !self.isHidden) {
+
+    UIView *contentView = self.rootViewController.view;
+    if (duration > 0.01 && !self.isHidden && contentView) {
+        NSTimeInterval fadeOutDuration = MAX(0.08, MIN(0.12, duration * 0.35));
+        NSTimeInterval fadeInDelay = MAX(0.0, duration * 0.65 - fadeOutDuration);
+        NSTimeInterval fadeInDuration = 0.16;
+
         __weak typeof(self) weakSelf = self;
-        [UIView animateWithDuration:duration delay:0 options:(UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState) animations:apply completion:^(BOOL finished) {
-            (void)finished;
+        void (^switchAndFadeIn)(void) = ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf || strongSelf.sidebarOrientation != orientation) return;
-            [strongSelf _applyTransformAndBoundsForOrientation:orientation];
-            [strongSelf.sidebarVC relayoutForCurrentBounds];
-        }];
+            if (!strongSelf || strongSelf.orientationGeneration != generation) return;
+
+            // 在完全不可见时瞬间切换到新方向与新位置，避免侧边条随屏幕旋转飞移
+            [UIView performWithoutAnimation:^{
+                [strongSelf _applyTransformAndBoundsForOrientation:orientation];
+                [strongSelf.sidebarVC relayoutForCurrentBounds];
+                strongSelf.rootViewController.view.alpha = 0.0;
+            }];
+
+            [UIView animateWithDuration:fadeInDuration
+                                  delay:fadeInDelay
+                                options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction)
+                             animations:^{
+                strongSelf.rootViewController.view.alpha = 1.0;
+            } completion:^(BOOL finished) {
+                (void)finished;
+                __strong typeof(weakSelf) innerSelf = weakSelf;
+                if (!innerSelf || innerSelf.orientationGeneration != generation) return;
+                innerSelf.rootViewController.view.alpha = 1.0;
+            }];
+        };
+
+        if (contentView.alpha <= 0.02) {
+            switchAndFadeIn();
+        } else {
+            [UIView animateWithDuration:fadeOutDuration
+                                  delay:0.0
+                                options:(UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState)
+                             animations:^{
+                contentView.alpha = 0.0;
+            } completion:^(BOOL finished) {
+                (void)finished;
+                switchAndFadeIn();
+            }];
+        }
     } else {
-        [UIView performWithoutAnimation:apply];
+        [UIView performWithoutAnimation:^{
+            apply();
+            if (contentView) {
+                contentView.alpha = 1.0;
+            }
+        }];
     }
 }
 
